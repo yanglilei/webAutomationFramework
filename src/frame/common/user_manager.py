@@ -1,8 +1,8 @@
 import logging
 import threading
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Tuple
-
+from typing import List, Tuple, Dict, Optional
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell import Cell
 from openpyxl.worksheet.worksheet import Worksheet
@@ -24,9 +24,55 @@ class UserInfoLocation:
     password_end_cell: str
 
 
-class UserManager:
+class IUserManager(ABC):
     """
-    用户信息操作类
+    UserManager 接口抽象，定义用户信息操作契约
+    """
+
+    @abstractmethod
+    def batch_update_learning_status(self, user_update_infos: List[dict]) -> bool:
+        """批量更新用户学习状态"""
+        ...
+
+    @abstractmethod
+    def update_login_msg_by_username(self, username: str, login_error_desc: str, is_append_update_info: bool = True) -> bool:
+        """更新用户登录信息"""
+        ...
+
+    @abstractmethod
+    def update_subject_by_username(self, username: str, subject_str: str) -> bool:
+        """更新用户科目信息"""
+        ...
+
+    @abstractmethod
+    def update_record_by_username(self, username: str, field_dict: Dict[int, str], is_append_update_info: bool = False) -> bool:
+        """根据用户名更新多条记录字段"""
+        ...
+
+    @abstractmethod
+    def update_user_realname_by_username(self, username: str, realname: str) -> bool:
+        """更新用户真实姓名"""
+        ...
+
+    @abstractmethod
+    def update_learning_status(self, username: str, status_des: str, is_append_update_info: bool = True) -> bool:
+        """根据用户名更新学习状态"""
+        ...
+
+    @abstractmethod
+    def get_cell_val(self, username: str, offset_by_username: int) -> Optional[object]:
+        """获取用户名偏移指定列的单元格值"""
+        ...
+
+    @abstractmethod
+    def get_users(self) -> List[Tuple[str, str]]:
+        """获取全部用户 (用户名,密码) 列表"""
+        ...
+
+
+class UserManager(IUserManager):
+    """
+    Excel实现的用户信息操作类，实现IUserManager接口
     """
     lock = threading.RLock()
     default_load_counts = 10
@@ -49,7 +95,7 @@ class UserManager:
         self.password_start_cell = self.user_info_location.password_start_cell
         self.password_end_cell = self.user_info_location.password_end_cell
 
-    def batch_update_learning_status(self, user_update_infos: List[dict]):
+    def batch_update_learning_status(self, user_update_infos: List[dict]) -> bool:
         self.lock.acquire()
         ret = True
         error_msg_prefix = "批量更新用户学习状态失败"
@@ -83,7 +129,7 @@ class UserManager:
             self.lock.release()
         return ret
 
-    def update_login_msg_by_username(self, username, login_error_desc: str, is_append_update_info=True):
+    def update_login_msg_by_username(self, username, login_error_desc: str, is_append_update_info=True) -> bool:
         """
         更新用户登录信息
         :param username:
@@ -94,7 +140,7 @@ class UserManager:
                                                      self.login_error_desc_cell_to_username_offset,
                                                      is_append_update_info)
 
-    def update_subject_by_username(self, username, subject_str: str):
+    def update_subject_by_username(self, username, subject_str: str) -> bool:
         """
         更新用户登录信息
         :param username:
@@ -104,7 +150,7 @@ class UserManager:
         return self._update_val_by_username_template(username, subject_str,
                                                      self.subject_cell_to_username_offset, is_append_update_info=False)
 
-    def update_record_by_username(self, username, field_dict: dict, is_append_update_info=False):
+    def update_record_by_username(self, username, field_dict: dict, is_append_update_info=False) -> bool:
         """
         根据用户名更新记录
         :param username: 用户名
@@ -121,7 +167,6 @@ class UserManager:
             if worksheet is not None:
                 # 判断表中的姓名是否已存在
                 username_cell = self._locate_username_cell(username, worksheet)
-
                 for k, v in field_dict.items():
                     # 没有姓名，更新姓名
                     ret = self._update_val_by_username(workbook, worksheet, username, v, k, is_append_update_info)
@@ -144,10 +189,9 @@ class UserManager:
                     ret = False
                     logging.error("用户文件未关闭，无法更新")
             self.lock.release()
-
         return ret
 
-    def update_user_realname_by_username(self, username, realname):
+    def update_user_realname_by_username(self, username, realname) -> bool:
         """
         更新用户姓名
         :param username:
@@ -188,7 +232,6 @@ class UserManager:
                     ret = False
                     logging.error("用户文件未关闭，无法更新")
             self.lock.release()
-
         return ret
 
     def update_learning_status(self, username: str, status_des: str, is_append_update_info=True) -> bool:
@@ -202,7 +245,7 @@ class UserManager:
                                                      is_append_update_info)
 
     def _update_val_by_username_template(self, username, update_info, cell_offset_by_username,
-                                         is_append_update_info=True):
+                                         is_append_update_info=True) -> bool:
         self.lock.acquire()
         ret = False
         error_msg_prefix = "用户【%s】更新文档失败" % username
@@ -235,7 +278,7 @@ class UserManager:
         return ret
 
     def _update_val_by_username(self, workbook: Workbook, worksheet: Worksheet, username, update_info,
-                                cell_offset_by_username, is_append_update_info=True):
+                                cell_offset_by_username, is_append_update_info=True) -> bool:
         ret = False
         username_cell = self._locate_username_cell(username, worksheet)
         if username_cell is not None:
@@ -245,7 +288,6 @@ class UserManager:
                     update_info_cell.value, update_info)) if update_info_cell.value is not None else update_info
             else:
                 content = update_info
-
             # logging.info("用户【%s】更新单元格的信息：%s" % (username, content))
             worksheet.cell(update_info_cell.row, update_info_cell.column, content)
             ret = True
@@ -258,6 +300,7 @@ class UserManager:
     def get_cell_val(self, username, offset_by_username: int):
         self.lock.acquire()
         ret = None
+        workbook: Workbook = None
         try:
             workbook: Workbook = load_workbook(filename=self.workbook_addr)
             worksheet: Worksheet = workbook[self.sheet_name]
@@ -265,7 +308,7 @@ class UserManager:
             target_cell: Cell = username_cell.offset(0, offset_by_username)
             ret = target_cell.value
         finally:
-            if not workbook:
+            if workbook:
                 workbook.close()
             self.lock.release()
         return ret
@@ -308,7 +351,7 @@ class UserManager:
                 except:
                     pass
 
-    def _locate_username_cell(self, username, worksheet) -> Cell:
+    def _locate_username_cell(self, username, worksheet) -> Optional[Cell]:
         """
         定位用户名所在的单元格
         :param username:

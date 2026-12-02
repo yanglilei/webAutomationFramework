@@ -122,7 +122,8 @@ class JJWMonitorCourseV1(BaseMonitorCourseTaskNode):
         return await self.get_elem_by_xpath(xpath)
 
     async def _get_all_contents(self):
-        xpath = "//li[contains(@class, 'Learned')]"
+        # xpath = "//li[contains(@class, 'Learned')]"
+        xpath = "//li[@data-cid]"
         all_contents = await self.get_elems_with_wait_by_xpath(5, xpath)
         video_contents = []
         non_video_contents = []

@@ -6,6 +6,7 @@ from typing import Dict, Any, Tuple, Optional, Callable
 
 from src.frame.base.playwright_web_operator import PlaywrightWebOperator
 from src.frame.common.constants import NodeState, ControlCommand
+from src.frame.common.user_manager import IUserManager
 from src.utils import basic
 
 
@@ -15,9 +16,9 @@ class BaseNode(ABC):
     后续节点获取输出结果请调用get_prev_output方法，避免直接访问上个节点实例的属性，因为在execute结束时通常会进行清除的动作
     """
 
-    def __init__(self, user_manager, global_config: Dict, task_config: Dict, node_config: Dict, user_config: Tuple,
+    def __init__(self, user_manager: IUserManager, global_config: Dict, task_config: Dict, node_config: Dict, user_config: Tuple,
                  logger):
-        self.user_manager = user_manager  # 用户管理器实例
+        self.user_manager: IUserManager = user_manager  # 用户管理器实例
         # self.previous_outputs: Optional[Dict[str, Any]] = None  # 前一个节点的输出数据
         self.global_config: Dict[str, Any] = global_config or {}  # 全局配置
         self.task_config: Dict[str, Any] = task_config or {}  # 任务配置
@@ -220,7 +221,7 @@ class BaseNode(ABC):
 class BasePYNode(BaseNode, PlaywrightWebOperator, metaclass=ABCMeta):
     """统一任务节点组件接口（所有组件均需实现该接口）"""
 
-    def __init__(self, driver, user_manager, global_config: Dict, task_config: Dict, node_config: Dict,
+    def __init__(self, driver, user_manager: IUserManager, global_config: Dict, task_config: Dict, node_config: Dict,
                  user_config: Tuple, logger):
         PlaywrightWebOperator.__init__(self, driver)
         BaseNode.__init__(self, user_manager, global_config, task_config, node_config, user_config, logger)

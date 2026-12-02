@@ -17,4 +17,5 @@ from .basic import mask_username, is_id_no, is_phone_no
 from .async_utils import get_event_loop_safely
 from .smtedu_sign_utils import SMTEduSignUtils, RequestMethod
 from .doc_utils import DocReader
+from .slider_gap_detector import SliderGapDetector, GapResult, DetectorConfig
 # from .cython_builder import CythonBuilder

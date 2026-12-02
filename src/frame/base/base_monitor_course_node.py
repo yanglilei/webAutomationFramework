@@ -1,6 +1,5 @@
 # ./components/monitor_course/base_monitor_course_node.py
 import asyncio
-import threading
 import time
 from abc import abstractmethod
 from typing import Any, Dict, Tuple, Optional
@@ -8,6 +7,7 @@ from typing import Any, Dict, Tuple, Optional
 from src.frame.base.base_task_node import BasePYNode
 from src.frame.common.constants import NodeState
 from src.frame.common.exceptions import SessionExpiredException
+from src.frame.common.user_manager import IUserManager
 
 
 class BaseMonitorCourseTaskNode(BasePYNode):
@@ -15,7 +15,7 @@ class BaseMonitorCourseTaskNode(BasePYNode):
     课程监控基类：封装通用监控逻辑，开放业务扩展接口
     子类只需实现抽象方法，即可快速开发课程监控节点
     """
-    def __init__(self, driver, user_manager, global_config: Dict[str, Any],
+    def __init__(self, driver, user_manager: IUserManager, global_config: Dict[str, Any],
                  task_config: Dict[str, Any],
                  node_config: Dict[str, Any],
                  user_config: Tuple, logger):
@@ -96,12 +96,14 @@ class BaseMonitorCourseTaskNode(BasePYNode):
             # 外部框架会和relogin_config.relogin_trigger_errors配置的消息对比对，判断是否需要重新登录
             self.node_result["error_msg"] = f"===== 用户【{self.username_showed}】【课程监控】异常退出：{str(e)}"
             self.logger.info(self.node_result["error_msg"])
+            self.user_manager.update_learning_status(self.username, f"课程监控异常退出：{self.node_result['error_msg']}")
             self.execute_result = False
         except Exception as e:
             self.node_result["is_success"] = False
             self.node_result["error_msg"] = f"【课程监控】异常退出：{str(e)}"
             self.logger.exception(f"【课程监控】异常退出：")
             self.execute_result = False
+            self.user_manager.update_learning_status(self.username, "课程监控异常退出")
 
         return self.execute_result
 
