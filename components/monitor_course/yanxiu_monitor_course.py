@@ -47,7 +47,7 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
             self.logger.info("点击继续学习...")
             try:
                 await continue_learn.click()
-            except:
+            except Exception:
                 self.logger.exception("点击继续学习按钮失败，请检查！")
                 raise
 
@@ -67,7 +67,7 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
                     # 下一节课程
                     try:
                         await next_content.click()
-                    except:
+                    except Exception:
                         self.logger.error("点击“观看下一节课程”失败，请检查！")
                 else:
                     # 最后一个课程了，关闭窗口，停止学习
@@ -93,7 +93,7 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
             else:
                 try:
                     await next_course.click()
-                except:
+                except Exception:
                     self.logger.error("点击下一课程失败，请检查！")
                     raise
 
@@ -104,7 +104,7 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
         ret = None
         try:
             ret = await self.get_elem_with_wait_by_xpath(10, "//li[@class='res-item active']//p")
-        except:
+        except Exception:
             self.logger.error(f"【{self.content_name}】没有获取到课程名称，页面出现异常！")
         else:
             ret = await ret.text_content()
@@ -222,7 +222,7 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
             if five_stars:
                 try:
                     await five_stars.click()
-                except:
+                except Exception:
                     self.logger.error("点击“5星”失败，请检查！")
                     raise Exception("点击“5星”失败，请检查！")
                 else:
@@ -232,7 +232,7 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
 
                     try:
                         await commit.click()
-                    except:
+                    except Exception:
                         self.logger.error("5星好评后点击“提交”失败，请检查！")
                         raise Exception("5星好评后点击“提交”失败，请检查！")
 
@@ -263,7 +263,7 @@ return progress != null ? progress.style['stroke-dashoffset'] : 'xxpx';}""" % "d
             time_label_js = "() => {return document.querySelector(\"%s\").textContent}" % "span[class='vcp-timelabel']"
             time_str = await self.execute_js(time_label_js)
             played_time, total_time = time_str.split("/")
-        except:
+        except Exception:
             # 没有找到已经播放完的时间
             self.logger.error(f"【{self.content_name}】没有获取到时间，页面出现异常！")
         else:
@@ -312,7 +312,7 @@ return progress != null ? progress.style['stroke-dashoffset'] : 'xxpx';}""" % "d
                         await next_page_button.scroll_into_view_if_needed()
                         await asyncio.sleep(0.5)
                     await next_page_button.click()
-                except:
+                except Exception:
                     self.logger.error("点击下一页按钮失败，请检查！")
                     raise
                 else:

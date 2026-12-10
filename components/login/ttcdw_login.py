@@ -61,6 +61,6 @@ class TTCDWLogin(BaseLoginTaskNode):
                 }
             """, timeout=timeout*1000)
             return (await error_loc.text_content()).strip()
-        except:
+        except Exception:
             return ""
 

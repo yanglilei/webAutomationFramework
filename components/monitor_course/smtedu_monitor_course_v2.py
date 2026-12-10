@@ -230,7 +230,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
             if items:
                 try:
                     await items[random.randint(0, len(items) - 1)].click()
-                except:
+                except Exception:
                     self.logger.exception("看视频【%s】做练习失败(选项点击不了)，请人工介入检查", self.content_name)
                     raise BusinessException("做练习失败(选项点击不了)")
                 else:
@@ -239,7 +239,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
                     if next_subject_btn:
                         try:
                             await next_subject_btn.click()
-                        except:
+                        except Exception:
                             self.logger.error("看视频【%s】做练习失败(下一题点击不了)，请人工介入检查", self.content_name)
                             raise BusinessException("做练习失败(下一题点击不了)")
                         else:
@@ -301,7 +301,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
             total_time_js = "document.querySelector(\"%s\").textContent" % "span[class='vjs-duration-display']"
             played_time = await self.execute_js(played_time_js)
             total_time = await self.execute_js(total_time_js)
-        except:
+        except Exception:
             # 没有找到已经播放完的时间
             self.logger.error("【%s】没有获取到时间，页面出现异常！" % self.content_name)
         else:
@@ -383,7 +383,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         headers = {"User-Agent": await self.user_agent(), "Cookies": await self.cookie_to_str()}
         try:
             finished_info = await self.context.request.get(url=url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取完成情况失败")
             raise
 
@@ -395,7 +395,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         headers = {"User-Agent": await self.user_agent(), "Cookies": await self.cookie_to_str()}
         try:
             resp = await self.context.request.get(url=url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取课程相关信息失败")
             raise
 
@@ -406,7 +406,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         headers = {"User-Agent": await self.user_agent(), "Cookies": await self.cookie_to_str()}
         try:
             resp = await self.context.request.get(url=url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取课程相关信息失败")
             raise
 
@@ -466,7 +466,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         self.content_name = self.course_name + "-" + content_name
         try:
             await self.js_click(target_content)
-        except:
+        except Exception:
             self.logger.exception(f"点击目录：[{self.content_name}]失败")
             return False, f"点击目录：[{self.content_name}]失败"
         else:
@@ -478,7 +478,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         if i_known_elem:
             try:
                 await i_known_elem.click()
-            except:
+            except Exception:
                 pass
 
     async def _expand_all_chapters(self):
@@ -494,5 +494,5 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
                         while (await chapter.get_attribute("aria-expanded")) != "true" and max_time > 0:
                             await asyncio.sleep(1)
                             max_time -= 1
-                    except:
+                    except Exception:
                         self.logger.exception("展开章节失败")

@@ -95,7 +95,7 @@ class HXJYWLoginTaskNode(BaseLoginTaskNode):
                 # 提取图片中的验证码
                 try:
                     code = MyDdddOcr.extract_verify_code_from_bytes(await self.screenshot(element=captcha_img_elem))
-                except:
+                except Exception:
                     LOG.error("用户【%s】提取图片中的验证码失败，重试提取.." % self.username_showed)
                     await asyncio.sleep(1)
                     # time.sleep(1)

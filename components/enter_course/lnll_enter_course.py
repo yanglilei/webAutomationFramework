@@ -48,7 +48,7 @@ class LNLLEnterCourse(BaseEnterCourseTaskNode):
         # 获取未完成的课程
         try:
             unfinished_course_id = await self.get_random_choose_uncompleted_course(self.excluded_courses)
-        except:
+        except Exception:
             self.logger.error("获取未完成的课程失败：网络错误！")
             return False, "获取未完成的课程失败：网络错误！"
         else:
@@ -340,7 +340,7 @@ class LNLLEnterCourse(BaseEnterCourseTaskNode):
                 try:
                     await btn_start_learn.click()
                     # await self.js_click(btn_start_learn)
-                except:
+                except Exception:
                     self.logger.exception("点击“开始学习”按钮失败")
                     raise BusinessException("点击“开始学习”按钮失败")
                 else:

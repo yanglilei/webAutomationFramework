@@ -43,6 +43,8 @@ class WebDriverManager:
         # 全局playwright（仅用于无痕模式）
         self._global_playwright: Optional[Playwright] = None
         self._global_browser: Optional[Browser] = None
+        self._opening_drivers = set()
+        self._connected_over_cdp = False
 
     async def create_user_driver(self, username: str, batch_no: str, driver_config: DriverConfig) -> BrowserContext:
         """
@@ -59,10 +61,23 @@ class WebDriverManager:
                 self.logger.info(f"已存在Context，直接返回")
                 return self.user_driver_map[key]['context']
 
-            driver_info = await self.create_new_context(username, driver_config)
-            self.user_driver_map[key] = driver_info
+            # Playwright 创建命令可能已经发给浏览器。先登记返回的句柄，再允许批次关闭。
+            opening = asyncio.create_task(self._open_driver(key, driver_config))
+            self._opening_drivers.add(opening)
+            try:
+                context = await asyncio.shield(opening)
+            finally:
+                if opening.done():
+                    self._opening_drivers.discard(opening)
+            if not context.pages:
+                await context.new_page()
             self.logger.info(f"批次 {batch_no} 创建Context成功！")
-            return driver_info.get('context')
+            return context
+
+    async def _open_driver(self, key, driver_config):
+        driver_info = await self.create_new_context(key[0], driver_config)
+        self.user_driver_map[key] = driver_info
+        return driver_info["context"]
 
     async def create_new_context(self, username: str, driver_config: DriverConfig) -> Dict[str, Any]:
         """
@@ -106,11 +121,6 @@ class WebDriverManager:
                 # 获取进程PID，当前版本获取不到浏览器进程ID
                 # chrome_pid = context.browser.process.pid if context.browser and context.browser.process else 0
 
-            # 2. 应用stealth
-            # await self.setup_stealth_for_context(context)
-            # 3. 非无痕模式下如果没有页面，才创建新页面（避免重复创建）
-            if not context.pages:
-                page = await context.new_page()
         else:
             # hook端口，只能支持cdp模式链接chrome，只能操作同一个浏览器，多用户用context隔离
             if not driver_config.browser_type == "0":
@@ -118,11 +128,10 @@ class WebDriverManager:
 
             await self._init_global_playwright()
             if not self._global_browser:
+                self._connected_over_cdp = True
                 self._global_browser = await self._global_playwright.chromium.connect_over_cdp(
                     f"http://127.0.0.1:{driver_config.hook_port}")
             context = await self._global_browser.new_context(**await self._set_context_options(driver_config))
-            if not context.pages:
-                await context.new_page()
         # 封装返回信息
         driver_info = {
             'context': context,
@@ -184,19 +193,19 @@ class WebDriverManager:
         return logical_width, logical_height
 
     async def close(self):
-        """关闭全局资源"""
-        try:
-            # 先清理所有用户driver
-            await self.clear_all_drivers()
-
-            # 关闭全局browser和playwright
-            if self._global_browser:
-                await self._global_browser.close()
-
-            if self._global_playwright:
-                await self._global_playwright.stop()
-        except Exception as e:
-            self.logger.debug(f"关闭全局资源失败：{str(e)}")
+        """在创建驱动的循环内关闭资源。失败的句柄保留供下次释放。"""
+        if self._opening_drivers:
+            # 即使本次关闭超时，也让进行中的创建完成登记，以便重试。
+            await asyncio.gather(*(asyncio.shield(task) for task in self._opening_drivers),
+                                 return_exceptions=True)
+            self._opening_drivers.clear()
+        await self.clear_all_drivers()
+        if self._global_browser and not self._connected_over_cdp:
+            await self._global_browser.close()
+        self._global_browser = None
+        if self._global_playwright is not None:
+            await self._global_playwright.stop()
+            self._global_playwright = None
 
     async def get_user_driver(self, username: str, batch_no: str) -> Optional[BrowserContext]:
         """获取用户专属Driver（仅返回运行中的Driver）"""
@@ -432,36 +441,9 @@ class WebDriverManager:
         # 标记为停止运行
         driver_info['is_running'] = False
 
-        # 1. 关闭Context/Browser
-        context: BrowserContext = driver_info.get('context')
-        if context:
-            try:
-                await context.close()
-                self.logger.debug(f"Context已正常关闭")
-            except Exception as e:
-                self.logger.warning(f"Context关闭失败: {str(e)}")
-
-        # 2. 停止持久化模式的playwright实例
-        # if driver_info.get('is_persistent'):
-        #     playwright_instance = driver_info.get('playwright')
-        #     if playwright_instance:
-        #         try:
-        #             await playwright_instance.stop()
-        #             self.logger.debug(f"Playwright实例已停止")
-        #         except Exception as e:
-        #             self.logger.warning(f"Playwright实例停止失败: {str(e)}")
-
-        # 3. 终止浏览器进程（兜底）
-        # chrome_pid = driver_info.get('chrome_pid')
-        # if chrome_pid and psutil.pid_exists(chrome_pid):
-        #     try:
-        #         proc = psutil.Process(chrome_pid)
-        #         proc.terminate()
-        #         self.logger.info(f"Chrome进程(PID:{chrome_pid})已终止")
-        #     except Exception as e:
-        #         self.logger.warning(f"终止Chrome进程失败: {str(e)}")
-
-        # 4. 移除映射
+        context = driver_info.get("context")
+        if context is not None:
+            await context.close()
         self.user_driver_map.pop(key)
         self.logger.debug(f"用户 {username} 批次 {batch_no} 资源清理完成")
 

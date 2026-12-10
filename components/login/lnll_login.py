@@ -55,7 +55,7 @@ class LNLLLogin(BaseLoginTaskNode):
             # 提取图片中的验证码
             try:
                 code = MyDdddOcr.extract_verify_code_from_bytes(await captcha_img_elem.screenshot())
-            except:
+            except Exception:
                 self.logger.exception("提取图片中的验证码失败，重试提取..")
                 # 点击切换验证码
                 await captcha_img_elem.click()
@@ -69,7 +69,7 @@ class LNLLLogin(BaseLoginTaskNode):
 
                 try:
                     await login_btn.click()
-                except:
+                except Exception:
                     self.logger.error("点击“登录”按钮失败，尝试重试！")
                     continue
                 else:
@@ -86,7 +86,7 @@ class LNLLLogin(BaseLoginTaskNode):
                                 await self.js_click(captcha_img_elem)
                                 # 等待验证码的图片切换
                                 await asyncio.sleep(0.5)
-                            except:
+                            except Exception:
                                 self.logger.error("点击图片验证码失败，退出登录！")
                                 ret = False, "登录失败-切换图片验证码失败"
                                 break
@@ -121,7 +121,7 @@ class LNLLLogin(BaseLoginTaskNode):
             if close_btn:
                 try:
                     await close_btn.click()
-                except:
+                except Exception:
                     self.logger.exception("关闭通知对话框失败")
                     ret = False
             else:

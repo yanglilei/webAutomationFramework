@@ -73,7 +73,7 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
         if course_tab:
             try:
                 await self.js_click(course_tab)
-            except:
+            except Exception:
                 self.logger.error("进入课程页面失败")
                 raise
             else:
@@ -91,7 +91,7 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
                     try:
                         await self.js_click(my_learn_course_tab)
                         # my_learn_course_tab.click()
-                    except:
+                    except Exception:
                         self.logger.error("进入“我学的课”失败")
                         raise
                 await asyncio.sleep(2)
@@ -102,7 +102,7 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
                     raise BusinessException("没有找到目标课程")
                 try:
                     await self.js_click(target_course)
-                except:
+                except Exception:
                     self.logger.exception("点击进入课程失败")
                     raise BusinessException("点击进入课程失败")
         else:
@@ -194,7 +194,7 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
                     await asyncio.sleep(1)
                 try:
                     await self.js_click(first_chapter)
-                except:
+                except Exception:
                     pass
         else:
             self.logger.error("在“拓展阅读”页面没有找到“去阅读”的按钮，请人工介入检查，退出学习")

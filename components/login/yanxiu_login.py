@@ -38,7 +38,7 @@ class YanxiuLogin(BaseLoginTaskNode):
         try:
             username_elem = await self.get_elem_with_wait_by_xpath(10,
                                                                    "//div[@class='login-content']//input[@type='text']")
-        except:
+        except Exception:
             self.logger.error("没有找到用户名输入框，页面加载失败，可能网络问题！")
             desc = "网络问题（没有加载出用户名输入框）"
         else:
@@ -51,7 +51,7 @@ class YanxiuLogin(BaseLoginTaskNode):
                 password_input = await self.get_elem_with_wait_by_xpath(10,
                                                                         "//div[@class='login-content']//input[@type='password']")
                 await password_input.fill(self.password)
-            except:
+            except Exception:
                 self.logger.error("没有找到密码输入框，页面加载失败，可能网络问题！")
                 desc = "网络问题（没有加载出密码输入框）"
             else:
@@ -60,7 +60,7 @@ class YanxiuLogin(BaseLoginTaskNode):
                     # 点击登录按钮
                     btn_login = await self.get_elem_with_wait(10, "//div[@class='login-content']//a[text()='登录']")
                     await btn_login.click()
-                except:
+                except Exception:
                     self.logger.error("没有找到登录按钮，页面加载失败，可能网络问题！")
                     desc = "网络问题（没有加载出登录按钮）"
                 else:
@@ -73,11 +73,11 @@ class YanxiuLogin(BaseLoginTaskNode):
                         # 等待页面跳转
                         try:
                             await self.wait_for_url_changed(lambda url : "train2/home" in url or "train2/workspace" in  url, 3)
-                        except:
+                        except Exception:
                             await self.refresh()
                             try:
                                 await self.wait_for_url_changed(lambda url: "train2/home" in url or "train2/workspace" in  url, 5)
-                            except:
+                            except Exception:
                                 # 页面没有发生跳转
                                 desc = "登录失败（点击登录后页面未跳转）"
                                 status = False

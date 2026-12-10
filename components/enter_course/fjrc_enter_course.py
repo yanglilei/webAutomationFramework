@@ -90,7 +90,7 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
             if province_selector:
                 try:
                     await province_selector.click()
-                except:
+                except Exception:
                     self.logger.error("选择省份失败")
                     raise BusinessException("选择省份失败")
                 else:
@@ -117,7 +117,7 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
             if close_btn:
                 try:
                     await close_btn.click()
-                except:
+                except Exception:
                     self.logger.error("关闭关联微信窗口失败")
 
     async def _get_course_package_id(self):
@@ -131,7 +131,7 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
             course_package_elems = await self.get_elems_with_wait_by_xpath(5,
                                                                            "//ul[@class='list']/li[.//span[@class='exp-per'][text()!='100.00%']]",
                                                                            visible=False)
-        except:
+        except Exception:
             self.logger.info("没有未读的课程包")
         else:
             if course_package_elems:
@@ -253,12 +253,12 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
                    "User-Agent": await self.user_agent()}
         try:
             resp = await self.context.request.post(url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取必修课程失败")
         else:
             try:
                 resp_json_obj = await resp.json()
-            except:
+            except Exception:
                 self.logger.exception("解析必修课程返回报文失败：%s" % resp.text)
             else:
                 if resp_json_obj is not None and len(resp_json_obj) > 0:
@@ -278,12 +278,12 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
                    "User-Agent": await self.user_agent(), "Referer": referer}
         try:
             resp = await self.context.request.post(url, data=data, headers=headers)
-        except:
+        except Exception:
             self.logger.exception("获取选修课程失败")
         else:
             try:
                 resp_json_obj = await resp.json()
-            except:
+            except Exception:
                 self.logger.exception("解析选修课程返回报文失败：%s" % resp.text)
             else:
                 data = resp_json_obj["data"]
@@ -305,12 +305,12 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
                    "User-Agent": await self.user_agent(), "Referer": referer}
         try:
             resp = await self.context.request.post(url, data=data, headers=headers)
-        except:
+        except Exception:
             self.logger.exception("获取选修课程失败")
         else:
             try:
                 resp_json_obj = await resp.json()
-            except:
+            except Exception:
                 self.logger.exception("解析选修课程返回报文失败：%s" % resp.text)
             else:
                 data = resp_json_obj["data"]
@@ -331,12 +331,12 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
         params = {"page": 1, "classtypeId": classtype_id, "commodityId": commodity_id, "videoIsBuy": 0}
         try:
             resp = await self.context.request.post(url, params=params, headers=headers)
-        except:
+        except Exception:
             self.logger.exception("获取课程的章节失败")
         else:
             try:
                 resp_json_obj = await resp.json()
-            except:
+            except Exception:
                 self.logger.exception("解析课程的章节返回报文失败：%s" % resp.text)
             else:
                 data_list = resp_json_obj["data"]
@@ -357,12 +357,12 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
                   "classPackageId": class_package_id}
         try:
             resp = await self.context.request.post(url, params=params, headers=headers)
-        except:
+        except Exception:
             self.logger.exception("获取章节的子目录失败")
         else:
             try:
                 ret = await resp.json()
-            except:
+            except Exception:
                 self.logger.exception("解析章节的子目录返回报文失败：%s" % resp.text)
             else:
                 # data_list = resp_json_obj["data"]

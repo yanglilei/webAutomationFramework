@@ -231,7 +231,7 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
                 #     "segments": segments,
                 #     "subjects": subjects
                 # }
-        except:
+        except Exception:
             self.logger.exception("获取课程的模块信息出错")
             raise
         return modules

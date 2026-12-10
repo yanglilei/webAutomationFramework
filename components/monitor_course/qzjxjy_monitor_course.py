@@ -1,3 +1,4 @@
+import asyncio
 import time
 from dataclasses import dataclass
 
@@ -77,7 +78,7 @@ class QZJXJYMonitorCourse(BaseMonitorCourseTaskNode):
         if play_btn:
             try:
                 await play_btn.click()
-            except:
+            except Exception:
                 self.logger.exception("点击播放按钮失败")
 
 
@@ -114,7 +115,7 @@ class QZJXJYMonitorCourse(BaseMonitorCourseTaskNode):
                 await collapsed_elem.scroll_into_view_if_needed()
                 await self.js_click(collapsed_elem)
                 # 等待加载完毕
-                time.sleep(1)
+                await asyncio.sleep(1)
 
             first_unfinished_content = await self.get_elem_with_wait_by_xpath(5, first_unfinished_content_xpath, False)
             if not await first_unfinished_content.is_visible():

@@ -99,7 +99,7 @@ class LNLLMonitorCourse(BaseMonitorCourseTaskNode):
         if btn_continue_learn:
             try:
                 await btn_continue_learn.click()
-            except:
+            except Exception:
                 self.logger.exception("点击继续学习的确定按钮失败")
 
     async def _get_content_name(self):
@@ -129,7 +129,7 @@ class LNLLMonitorCourse(BaseMonitorCourseTaskNode):
                 if replay_btn:
                     try:
                         await replay_btn.click()
-                    except:
+                    except Exception:
                         self.logger.exception("点击暂停按钮失败")
                         raise BusinessException("点击暂停按钮失败")
                     else:

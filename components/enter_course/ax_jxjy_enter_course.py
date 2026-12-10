@@ -132,7 +132,7 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
         try:
             await btn_enter_workspace.click()
             # self.execute_js("arguments[0].click();", btn_enter_workspace)
-        except:
+        except Exception:
             self.logger.error("用户【%s】点击【去学习】按钮失败" % self.username_showed)
             ret = False
 
@@ -172,7 +172,7 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
                 # time.sleep(1)
             await grade_item.click()
             # self.execute_js("arguments[0].click();", grade_item)
-        except:
+        except Exception:
             self.logger.error("用户【%s】点击【年段】按钮失败" % self.username_showed)
             return False, f"选课失败-进入【年段】失败"
         # 等待弹出新浏览器tab
@@ -322,7 +322,7 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
                 # time.sleep(1)
             try:
                 await btn_next_page.click()
-            except:
+            except Exception:
                 self.logger.exception("用户【%s】点击【下一页】按钮失败" % self.username_showed)
                 ret = False
         return ret

@@ -20,7 +20,7 @@ class PEPMonitorCourse(BaseMonitorCourseTaskNode):
                 if btn_no_muted and await btn_no_muted.is_visible() and await btn_no_muted.is_enabled():
                     try:
                         await self.js_click(btn_no_muted)
-                    except:
+                    except Exception:
                         self.logger.error("点击‘播放声音’按钮失败！")
 
             course_name_elem = await self.get_elem_by_xpath("//div[@class='gs-live-in-fo']")

@@ -1,11 +1,11 @@
 # 后台任务管理器（负责任务执行，通过信号与UI通信）
+from concurrent.futures import wait
+from threading import Lock
 from typing import Dict, List
 
-from PyQt5.QtCore import QObject, pyqtSignal, QThread
+from PyQt5.QtCore import QObject, pyqtSignal
 
 from src.frame.common.exceptions import BusinessException
-from src.frame.common.browser_process_manager import chrome_process_manager
-from src.frame.common.browser_process_manager import firefox_process_manager
 from src.frame.dao.db_manager import db
 from src.frame.task_batch_executor import TaskBatchExecutor
 
@@ -22,6 +22,9 @@ class TaskManager(QObject):
         self.is_running = False  # 任务运行状态，还有任务在运行时返回True，没有任务时返回False
         self.logger = logger  # 日志实例
         self.db = db  # 数据库管理器
+        self._registry_lock = Lock()
+        self._batch_releases = {}
+        self._running_batches = set()
         self.task_batch_executors: Dict[int, TaskBatchExecutor] = {}  # 任务动作信息，key：批次号，value：任务执行器
 
     def load_config(self, task_batches: List[Dict]) -> List[Dict]:
@@ -108,50 +111,38 @@ class TaskManager(QObject):
         若一次提交中含多个批次，则每个批次顺序执行
         :param task_batches: 任务批次信息 看tb_task_batch表
         """
-        self.is_running = True
-        self.logger.debug(f"准备加载的任务批次配置配置：{task_batches}")
-        # 1.加载配置
-        task_batches_config = self.load_config(task_batches)
-        # 2.启动任务线程
-        executor: QThread = TaskBatchExecutor(task_batches_config, self.logger)
-        # 一次提交的任务中，action_id相同
-        self.task_batch_executors[task_batches[0].get("action_id")] = executor
+        executor = TaskBatchExecutor(self.load_config(task_batches), self.logger)
         executor.one_task_batch_finished.connect(self.on_one_task_batch_finished)
-        executor.all_task_batch_finished.connect(self.on_all_task_batch_finished)
-        self.logger.debug(f"加载成功！任务批次配置：{task_batches_config}")
-        executor.start()
+        executor.finished.connect(self._on_executor_finished)
+        with self._registry_lock:
+            for number in executor.batch_nos:
+                previous = self._batch_releases.get(number)
+                if previous is not None and not previous.is_released:
+                    raise BusinessException(f"批次 {number} 正在运行或仍有资源待释放")
+            self.task_batch_executors[executor.action_id] = executor
+            self._batch_releases.update(executor.releases)
+            self._running_batches.update((executor.action_id, n) for n in executor.batch_nos)
+            self.is_running = True
+            executor.start()
 
     def free_resource(self, batch_nos: List[str]):
-        """
-        释放资源
-        设计逻辑：
-        1.取消目标批次的所有的协程任务，让线程退出！
-        若是最后一个批次，则会回调all_task_batch_finished方法，设置TaskManager的is_running=False
-        2.杀死目标批次的浏览器进程！
-        :param batch_nos: 任务批次号列表
-        :return:
-        """
-        #### 关闭协程 ####
-        for task_batch_executor in self.task_batch_executors.values():
-            # 说明批次已经运行了（运行中或者已结束)
-            if batch_nos:
-                for batch_no in batch_nos:
-                    coroutine_scheduler = task_batch_executor.coroutine_schedulers.get(batch_no)
-                    if coroutine_scheduler:
-                        # 取消批次中所有的任务！采用协程的方式取消任务！
-                        coroutine_scheduler.cancel()
-                break
-            else:  # 无指定批次为清除所有的资源
-                for coroutine_scheduler in task_batch_executor.coroutine_schedulers.values():
-                    coroutine_scheduler.cancel()
-        #### 杀死浏览器进程 ####
-        for batch_no in batch_nos:
-            # 杀死浏览器进程的操作
-            firefox_process_manager.clean_batch_processes(batch_no)
-            chrome_process_manager.clean_batch_processes(batch_no)
+        """由界面的后台工作线程调用，一次投递所有请求后等待实际清理结果。"""
+        with self._registry_lock:
+            targets = list(dict.fromkeys(batch_nos or self._batch_releases))
+            requests = {n: self._batch_releases[n].request() for n in targets if n in self._batch_releases}
 
-        return "释放资源成功！"
-
+        if not requests:
+            return "所选批次当前没有待释放的资源。"
+        done, _ = wait(requests.values(), timeout=TaskBatchExecutor.CLOSE_TIMEOUT + 5)
+        errors = []
+        for number, result in requests.items():
+            if result not in done:
+                errors.append(f"{number}：等待任务退出或浏览器关闭超时，可再次查看释放结果")
+            elif result.exception() is not None:
+                errors.append(f"{number}：{result.exception()}")
+        if errors:
+            raise BusinessException("\n".join(errors))
+        return "所选批次资源已释放。"
 
     def add_to_scheduled_task(self, batch_nos: List[str]):
         """
@@ -172,29 +163,24 @@ class TaskManager(QObject):
             raise BusinessException(str(e))
         return "重置状态成功！"
 
-    def on_all_task_batch_finished(self, action_id: int, batch_nos: List[str], unreleased_batch_nos: set):
-        """
-        所有批次完成
-        :param action_id: 动作ID
-        :param batch_nos: 批次号列表
-        :param unreleased_batch_nos: 未释放的批次
-        :return:
-        """
-        # 移除任务批次
-        self.task_batch_executors.pop(action_id)
-        self.logger.info(f"action_id={action_id} | 所有批次都执行完成！")
-        if not self.task_batch_executors:
-            self.logger.debug("所有任务批次完成！")
-            # 一个action的任务结束
-            self.is_running = False
+    def _on_executor_finished(self):
+        executor = self.sender()
+        with self._registry_lock:
+            self.task_batch_executors.pop(executor.action_id, None)
+            for number, release in executor.releases.items():
+                if self._batch_releases.get(number) is release:
+                    del self._batch_releases[number]
+                self._running_batches.discard((executor.action_id, number))
+            self.is_running = bool(self._running_batches)
 
     def on_one_task_batch_finished(self, action_id: int, batch_no: str):
-        """
-        一个批次完成
-        :param action_id: 动作ID
-        :param batch_no: 批次号
-        """
-        pass
+        with self._registry_lock:
+            self._running_batches.discard((action_id, batch_no))
+            self.is_running = bool(self._running_batches)
+
+    def _executors_snapshot(self):
+        with self._registry_lock:
+            return list(self.task_batch_executors.values())
 
     def terminate_task(self, batch_no: str = "", task_uuid: str = "", reason="手动强制停止"):
         """
@@ -204,7 +190,7 @@ class TaskManager(QObject):
         :param reason: 终止原因
         :return:
         """
-        for executor in self.task_batch_executors.values():
+        for executor in self._executors_snapshot():
             executor.terminate_task(batch_no, task_uuid, reason)
 
     def terminate_all(self):
@@ -212,7 +198,7 @@ class TaskManager(QObject):
         终止所有任务
         :return:
         """
-        for executor in self.task_batch_executors.values():
+        for executor in self._executors_snapshot():
             executor.terminate_all()
 
     # def update_progress(self):
@@ -226,7 +212,7 @@ class TaskManager(QObject):
         :param reason: 暂停原因
         :return:
         """
-        for executor in self.task_batch_executors.values():
+        for executor in self._executors_snapshot():
             executor.pause_task(batch_no, task_uuid, reason)
 
     def resume_task(self, batch_no: str = "", task_uuid: str = "", reason: str = ""):
@@ -237,5 +223,5 @@ class TaskManager(QObject):
         :param reason: 恢复原因
         :return:
         """
-        for executor in self.task_batch_executors.values():
+        for executor in self._executors_snapshot():
             executor.pause_task(batch_no, task_uuid, reason)

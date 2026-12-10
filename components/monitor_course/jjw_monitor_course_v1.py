@@ -150,7 +150,7 @@ class JJWMonitorCourseV1(BaseMonitorCourseTaskNode):
         if confirm_btn and await confirm_btn.is_enabled() and await confirm_btn.is_visible():
             try:
                 await confirm_btn.click()
-            except:
+            except Exception:
                 pass
             else:
                 # 等待确认按钮消失
@@ -262,7 +262,7 @@ class JJWMonitorCourseV1(BaseMonitorCourseTaskNode):
             total_time_js = "document.querySelector('div[class=ccH5Time] :nth-child(3)').textContent"
             played_time = await self.execute_js(played_time_js)
             total_time = await self.execute_js(total_time_js)
-        except:
+        except Exception:
             # 没有找到已经播放完的时间
             self.logger.error("【%s】没有获取到时间，页面出现异常！" % self.content_name)
         else:

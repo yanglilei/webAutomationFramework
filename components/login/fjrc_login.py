@@ -51,7 +51,7 @@ class FJRCLoginTaskNode(BaseLoginTaskNode):
             # 验证成功
             try:
                 username_elem = await self.get_elem_with_wait_by_xpath(10, "//input[@id='login_account']")
-            except:
+            except Exception:
                 self.logger.error("没有找到用户名输入框，页面加载失败，可能网络问题！")
                 ret = False, "网络问题（没有加载出用户名输入框）"
             else:
@@ -62,7 +62,7 @@ class FJRCLoginTaskNode(BaseLoginTaskNode):
                 try:
                     password_elem = await self.get_elem_by_xpath("//input[@id='login_password']")
                     await password_elem.fill(self.password)
-                except:
+                except Exception:
                     self.logger.error("没有找到密码输入框，页面加载失败，可能网络问题！")
                     ret = False, "网络问题（没有加载出密码输入框）"
                 else:
@@ -70,7 +70,7 @@ class FJRCLoginTaskNode(BaseLoginTaskNode):
                         # 点击登录按钮
                         btn_login = await self.get_elem_with_wait_by_xpath(10, "//input[@id='login_submit']")
                         await btn_login.click()
-                    except:
+                    except Exception:
                         self.logger.exception("点击登录按钮失败")
                         ret = False, "点击登录按钮失败"
                     else:
@@ -84,7 +84,7 @@ class FJRCLoginTaskNode(BaseLoginTaskNode):
                                 # 登录失败，获取失败提示信息
                                 # fail_tips_elem = await self.get_elem_by_xpath("//form[@id='pc-form']//div[@idx='0']//label[@class='error password-error']")
                                 fail_tips_elem = await self.get_elem_by_xpath("//div[@class='c-fa']")
-                            except:
+                            except Exception:
                                 self.logger.error("获取不到登录失败提示信息")
                                 ret = False, "登录失败（原因未知）"
                             else:
@@ -116,7 +116,7 @@ class FJRCLoginTaskNode(BaseLoginTaskNode):
                     # 移动到上方显示出滑块
                     btn_slider = await self.get_elem_with_wait_by_xpath(10,
                                                                              "//div[contains(@class,'ui-slider-btn')]")
-                except:
+                except Exception:
                     self.logger.error("没有找到滑块验证码的按钮，可能页面未加载完，尝试重新查找", exc_info=True)
                     continue
                 else:
@@ -132,7 +132,7 @@ class FJRCLoginTaskNode(BaseLoginTaskNode):
                     try:
                         target_img_elem = await self.wait_for_visible_by_xpath(10, "//img[@class='ui-slider-img-drag']")
                         await self.screenshot(self.target_img_path, target_img_elem)
-                    except:
+                    except Exception:
                         self.logger.error("没有找到滑块，可能页面未加载完，尝试重新查找")
                         continue
                     else:
@@ -216,7 +216,7 @@ class FJRCLoginTaskNode(BaseLoginTaskNode):
         headers = {"cookie": await self.cookie_to_str(), "User-Agent": await self.user_agent()}
         try:
             resp = await self.context.request.post(url="https://fj.rcpxpt.com/usersFront/userInfo", headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取用户信息失败")
         else:
             resp_json = await resp.json()

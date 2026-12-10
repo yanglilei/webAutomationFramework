@@ -153,6 +153,8 @@ class FullAutomaticTaskPage(QWidget):
                 return
 
             batch_nos = [row.get("batch_no") for row in rows]
+            self.btn_free.setText("正在释放…")
+            self.btn_free.setEnabled(False)
             self.async_task_executor.submit_task(self.task_manager.free_resource, batch_nos,
                                                  finished_callback=self.on_free_resource_finished)
 
@@ -207,6 +209,8 @@ class FullAutomaticTaskPage(QWidget):
         :param payloads:
         :return:
         """
+        self.btn_free.setText("释放资源")
+        self.btn_free.setEnabled(True)
         if status:
             QMessageBox.information(self, "提示", payloads)
         else:
@@ -320,6 +324,8 @@ class SemiAutomaticTaskPage(QWidget):
                 return
 
             batch_nos = [row.get("batch_no") for row in rows]
+            self.btn_free.setText("正在释放…")
+            self.btn_free.setEnabled(False)
             self.async_task_executor.submit_task(self.task_manager.free_resource, batch_nos,
                                                  finished_callback=self.on_free_resource_finished)
 
@@ -331,6 +337,8 @@ class SemiAutomaticTaskPage(QWidget):
         :param payloads:
         :return:
         """
+        self.btn_free.setText("释放资源")
+        self.btn_free.setEnabled(True)
         if status:
             QMessageBox.information(self, "提示", payloads)
         else:
@@ -543,9 +551,19 @@ class ScheduledTaskPage(QWidget):
             if val != QMessageBox.Yes:
                 return
 
-            batch_nos = [row.get("batch_no") for row in rows]
-            self.async_task_executor.submit_task(self.task_manager.free_resource, batch_nos,
+            batch_ids = [row["id"] for row in rows]
+            self.btn_free.setText("正在释放…")
+            self.btn_free.setEnabled(False)
+            self.async_task_executor.submit_task(self._release_selected_batches, batch_ids,
                                                  finished_callback=self.on_free_resource_finished)
+
+    def _release_selected_batches(self, batch_ids):
+        # 与本页启动入口使用相同的任务批次 ID，表格中没有 batch_no 列。
+        batches = (db.task_batch_dao.get_by_id(batch_id) for batch_id in batch_ids)
+        numbers = [batch["batch_no"] for batch in batches if batch and batch.get("batch_no")]
+        if not numbers:
+            return "所选批次当前没有待释放的资源。"
+        return self.task_manager.free_resource(numbers)
 
     def on_free_resource_finished(self, status, msg, payloads):
         """
@@ -555,6 +573,8 @@ class ScheduledTaskPage(QWidget):
         :param payloads:
         :return:
         """
+        self.btn_free.setText("释放资源")
+        self.btn_free.setEnabled(True)
         if status:
             QMessageBox.information(self, "提示", payloads)
         else:

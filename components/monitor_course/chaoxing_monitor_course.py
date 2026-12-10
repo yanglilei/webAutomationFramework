@@ -113,7 +113,7 @@ class ChaoXingExamHandler:
                     await asyncio.sleep(1)
                 # 提交
                 ret = await self.submit(exam_iframe)
-        except:
+        except Exception:
             self.logger.exception(
                 "在做测验出错！位置：【%s】_【%s】" % (self.course_name, self.content_name))
             ret = False
@@ -159,7 +159,7 @@ class ChaoXingExamHandler:
                 await asyncio.sleep(0.5)
             await target_option[0].click()
             await asyncio.sleep(0.5)
-        except:
+        except Exception:
             self.logger.exception(
                 "做测验出错！位置：【%s】_【%s】" % (self.course_name, self.content_name))
             ret = False
@@ -181,7 +181,7 @@ class ChaoXingExamHandler:
                     await asyncio.sleep(0.5)
                 await target_option.click()
                 await asyncio.sleep(0.5)
-        except:
+        except Exception:
             self.logger.exception(
                 "做测验出错！位置：【%s】_【%s】" % (self.course_name, self.content_name))
             ret = False
@@ -227,7 +227,7 @@ class ChaoXingExamHandler:
             input_body = editor_iframe.locator("//body[@class='view']")
             # 写入输入框
             await input_body.evaluate(f"""(elem) => {{elem.innerHTML='{reply_html}'}}""")
-        except:
+        except Exception:
             self.logger.exception("做测验出错！位置：【%s】_【%s】" % (self.course_name, self.content_name))
             ret = False
 
@@ -272,7 +272,7 @@ class ChaoXingExamHandler:
             input_body = editor_iframe.locator("//body[@class='view']")
             # 写入输入框
             await input_body.evaluate(f"(elem) => {{elem.innerHTML=`{reply_html}`}}")
-        except:
+        except Exception:
             self.logger.exception("做测验出错！位置：【%s】_【%s】" % (self.course_name, self.content_name))
             ret = False
 
@@ -316,7 +316,7 @@ class ChaoXingMooc1ExamHandler:
 
         try:
             await agree_cb.click()
-        except:
+        except Exception:
             self.logger.exception("点击“我已阅读并同意”单选框失败")
             raise BusinessException("点击“我已阅读并同意”单选框失败")
         else:
@@ -332,7 +332,7 @@ class ChaoXingMooc1ExamHandler:
 
             try:
                 await btn_start_exam.click()
-            except:
+            except Exception:
                 self.logger.exception("点击“进入考试”按钮失败")
                 raise BusinessException("点击“进入考试”按钮失败")
             else:
@@ -344,7 +344,7 @@ class ChaoXingMooc1ExamHandler:
 
                 try:
                     await confirm_start_exam_btn.click()
-                except:
+                except Exception:
                     self.logger.exception("点击提示框中的“进入考试”按钮失败")
                     raise BusinessException("点击提示框中的“进入考试”按钮失败")
                 else:
@@ -384,12 +384,12 @@ class ChaoXingMooc1ExamHandler:
                     answer_item_elem = None
                     try:
                         answer_item_elem = await self.web_operator.get_elem_with_wait_by_xpath(5, "//span[text()='A']")
-                    except:
+                    except Exception:
                         pass
                     else:
                         try:
                             await answer_item_elem.click()
-                        except:
+                        except Exception:
                             self.logger.info(f"做测验异常，第{question_no}题，选择第一个答案失败")
                             raise
 
@@ -400,11 +400,11 @@ class ChaoXingMooc1ExamHandler:
                         # 点击答案
                         try:
                             await (await self.web_operator.get_elem_by_xpath(click_item_xpath)).click()
-                        except:
+                        except Exception:
                             # 一般是点击出现异常！重试一次
                             try:
                                 await (await self.web_operator.get_elem_with_wait_by_xpath(5, click_item_xpath)).click()
-                            except:
+                            except Exception:
                                 self.logger.info("做测验异常，第%d题，选择答案%s失败", question_no, answer)
                                 raise
 
@@ -427,33 +427,33 @@ class ChaoXingMooc1ExamHandler:
                 if next_answer_text == "下一题":
                     try:
                         await next_answer_btn.click()
-                    except:
+                    except Exception:
                         self.logger.error("点击“下一题“按钮失败，做测验异常，退出测验，请人工介入检查！")
                         raise
                     else:
                         try:
                             # 等待旧题目消失
                             await self.web_operator.wait_for_disappeared_by_xpath(10, f"//li[@class=' current ' and text()={question_no}]")
-                        except:
+                        except Exception:
                             pass
                 elif next_answer_text == "下一步":
                     # 最后一道题目
                     try:
                         await next_answer_btn.click()
-                    except:
+                    except Exception:
                         self.logger.error("点击“下一题“按钮失败，做测验异常，退出测验，请人工介入检查！")
                         raise
                     else:
                         try:
                             # 点击交卷
                             commit_elem = await self.web_operator.get_elem_with_wait_by_xpath(10, "//a[text()='交卷']")
-                        except:
+                        except Exception:
                             self.logger.error("没有找到“交卷”的按钮，做测验异常，退出测验，请人工介入检查！")
                             raise
                         else:
                             try:
                                 await commit_elem.click()
-                            except:
+                            except Exception:
                                 self.logger.error("没有找到“交卷”的按钮，做测验异常，退出测验，请人工介入检查！")
                                 raise
                             else:
@@ -465,7 +465,7 @@ class ChaoXingMooc1ExamHandler:
                                 try:
                                     # 成绩
                                     score_elem = await self.web_operator.get_elem_with_wait_by_xpath(10, "//h2[contains(@class,'result_number')]/b")
-                                except:
+                                except Exception:
                                     self.logger.error("获取测验结果失败！")
                                 else:
                                     self.logger.info("做测验完成，分数为：%s，" % await score_elem.text_content())
@@ -814,7 +814,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
             try:
                 await next_tab_elem.click()
                 ret = True
-            except:
+            except Exception:
                 self.logger.error("切换tab失败！")
         return ret
 
@@ -1005,7 +1005,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
                 played_time_elem = await self.get_elem_by_css("span[class='vjs-duration-display']", video_iframe)
                 total_time: str = await played_time_elem.text_content()
                 ret = self.format_time(played_time), self.format_time(total_time)
-        except:
+        except Exception:
             # 没有找到已经播放完的时间
             self.logger.exception(
                 "【%s】没有获取到时间，可能为非视频页面，或者页面出现异常！" % self.content_name)

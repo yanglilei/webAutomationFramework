@@ -587,7 +587,7 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
                 url="https://study.enaea.edu.cn/getCurrentUser.do?_%d" % int(time.time() * 1000),
                 headers={"User-Agent": user_agent,
                          "Cookie": await self.cookie_to_str()})
-        except:
+        except Exception:
             self.logger.exception("获取用户信息失败！")
             raise
 
@@ -635,7 +635,7 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
             target_score = texts[0].split("：")[1].replace("分钟", "")
             finished_score = texts[1].split("：")[1].replace("分钟", "")
             return int(target_score), int(finished_score)
-        except:
+        except Exception:
             self.logger.exception("获取课程进度失败，原因：")
             raise
 

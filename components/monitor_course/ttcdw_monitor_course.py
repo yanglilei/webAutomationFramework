@@ -75,7 +75,7 @@ class TTCDWMonitorCourse(BaseMonitorCourseTaskNode):
             total_time_js = "document.querySelector('.xgplayer-time span:nth-of-type(2)').textContent"
             played_time = await self.execute_js(played_time_js)
             total_time = await self.execute_js(total_time_js)
-        except:
+        except Exception:
             # 没有找到已经播放完的时间
             self.logger.error("没有获取到时间，页面出现异常！")
         else:

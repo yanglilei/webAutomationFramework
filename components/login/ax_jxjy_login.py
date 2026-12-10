@@ -23,7 +23,7 @@ class AXJXJYLoginTaskNode(BaseLoginTaskNode):
         login_btn_element = await self.get_elem_by_xpath("//div[@aria-label='登录']//div[@class='btn-inner style-wrap']")
         try:
             await login_btn_element.click()
-        except:
+        except Exception:
             self.logger.exception("点击登录异常：")
             ret = False, "点击登录异常"
         else:

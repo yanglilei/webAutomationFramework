@@ -56,7 +56,7 @@ class HXJYWNoPlay(BaseMonitorCourseTaskNode):
         if confirm_btn and await confirm_btn.is_enabled() and await confirm_btn.is_visible():
             try:
                 await confirm_btn.click()
-            except:
+            except Exception:
                 pass
             else:
                 # 等待确认按钮消失

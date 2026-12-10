@@ -133,7 +133,7 @@ class HXJYWEnterCourseTaskNode(BaseEnterCourseTaskNode):
         if not await course.is_visible():
             try:
                 await course.scroll_into_view_if_needed(timeout=3000)
-            except:
+            except Exception:
                 pass
         # 展开课程
         if not await course.is_visible():
@@ -146,7 +146,7 @@ class HXJYWEnterCourseTaskNode(BaseEnterCourseTaskNode):
                 await asyncio.sleep(3)
                 try:
                     await course.scroll_into_view_if_needed(timeout=3000)
-                except:
+                except Exception:
                     pass
 
         elem = await self.get_relative_elem_by_xpath(course, "./preceding-sibling::a")
@@ -159,7 +159,7 @@ class HXJYWEnterCourseTaskNode(BaseEnterCourseTaskNode):
         # 点击进入学习页面
         try:
             await self.js_click(course)
-        except:
+        except Exception:
             self.logger.exception(f"点击进入课程【{self.course_name}】失败")
             return False, "点击进入课程失败"
         else:
@@ -213,7 +213,7 @@ class HXJYWEnterCourseTaskNode(BaseEnterCourseTaskNode):
                 first_content = await self.get_elem_with_wait_by_xpath(3,
                                                                        "//div[@class='course-list-con']//li[contains(@class, 'cur')]//a",
                                                                        False)
-            except:
+            except Exception:
                 pass
             else:
                 if not await first_content.is_visible():
@@ -366,7 +366,7 @@ class HXJYWEnterCourseTaskNode(BaseEnterCourseTaskNode):
             async with httpx.AsyncClient() as client:
                 resp = await client.get(url, headers=headers)
             # resp = requests.get(url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取考核结果异常")
             raise
         else:
@@ -412,7 +412,7 @@ class HXJYWEnterCourseTaskNode(BaseEnterCourseTaskNode):
             # async with httpx.AsyncClient() as client:
             #     resp = await client.post(url, headers=headers)
             resp = await self.context.request.post(url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取考核结果异常")
             raise
         else:
@@ -444,7 +444,7 @@ class HXJYWEnterCourseTaskNode(BaseEnterCourseTaskNode):
                    }
         try:
             resp = await self.context.request.post(url, data=params, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取考核结果异常")
             raise
         else:
@@ -571,7 +571,7 @@ class HXJYWEnterCourseTaskNode(BaseEnterCourseTaskNode):
         if confirm_btn and await confirm_btn.is_enabled() and await confirm_btn.is_visible():
             try:
                 await confirm_btn.click()
-            except:
+            except Exception:
                 pass
             else:
                 # 等待确认按钮消失

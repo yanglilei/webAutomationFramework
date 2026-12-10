@@ -110,7 +110,7 @@ class SMTEDULogin(BaseLoginTaskNode):
 
         try:
             await login_btn.click()
-        except:
+        except Exception:
             LOG.exception("点击登录按钮失败：")
             raise BusinessException("点击登录按钮失败")
         else:
@@ -214,7 +214,7 @@ class SMTEDULogin(BaseLoginTaskNode):
             skip_btn = await self.get_elem_by_xpath("//button[@id='cancel_sdk']")
             try:
                 await skip_btn.click()
-            except:
+            except Exception:
                 LOG.error("忽略弱密码提示失败，登录失败")
                 raise BusinessException("忽略弱密码提示失败")
 
@@ -223,7 +223,7 @@ class SMTEDULogin(BaseLoginTaskNode):
         if accept_btn:
             try:
                 await accept_btn.click()
-            except:
+            except Exception:
                 LOG.error("同意更新协议失败")
                 raise BusinessException("同意更新协议失败")
 

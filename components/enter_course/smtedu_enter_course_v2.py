@@ -250,7 +250,7 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
         headers = {"User-Agent": await self.user_agent(), "Cookies": await self.cookie_to_str()}
         try:
             resp = await self.context.request.get(url=url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取学段信息失败")
             raise
         else:
@@ -261,7 +261,7 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
         headers = {"User-Agent": await self.user_agent(), "Cookies": await self.cookie_to_str()}
         try:
             resp = await self.context.request.get(url=url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取学科信息失败")
             raise
         else:
@@ -272,7 +272,7 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
         headers = {"User-Agent": await self.user_agent(), "Cookies": await self.cookie_to_str()}
         try:
             train_info = await self.context.request.get(url=url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取用户信息失败")
             raise
         else:
@@ -285,7 +285,7 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
         headers = {"User-Agent": await self.user_agent(), "Cookies": await self.cookie_to_str()}
         try:
             finished_info = await self.context.request.get(url=url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取用户信息失败")
             raise
 
@@ -298,7 +298,7 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
         course_info = {}
         try:
             resp = await self.context.request.get(url=url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("获取课程信息失败")
             raise
         else:

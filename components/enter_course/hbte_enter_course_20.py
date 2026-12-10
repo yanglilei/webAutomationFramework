@@ -138,7 +138,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
         if not await course.is_visible():
             try:
                 await course.scroll_into_view_if_needed(timeout=3000)
-            except:
+            except Exception:
                 pass
         # 展开课程
         if not await course.is_visible():
@@ -161,7 +161,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
         # 点击进入学习页面
         try:
             await self.js_click(course)
-        except:
+        except Exception:
             self.logger.exception(f"用户【{self.username_showed}】点击进入课程【{course_name}】失败")
             return False, "点击进入课程失败"
         else:
@@ -308,7 +308,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
         try:
             resp = await self.context.request.get(url, headers=headers)
             # resp = requests.get(url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("用户【%s】获取考核结果异常" % self.username_showed)
             raise
         else:
@@ -350,7 +350,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
             # resp = requests.post(url, data=params, headers=headers)
             # resp = requests.post(url, headers=headers)
             resp = await self.context.request.post(url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("用户【%s】获取考核结果异常" % self.username_showed)
             raise
         else:
@@ -379,7 +379,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
                    }
         try:
             resp = await self.context.request.post(url, data=params, headers=headers)
-        except:
+        except Exception:
             self.logger.error("用户【%s】获取考核结果异常" % self.username_showed)
             raise
         else:
@@ -505,7 +505,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
         if confirm_btn and await confirm_btn.is_enabled() and await confirm_btn.is_visible():
             try:
                 await confirm_btn.click()
-            except:
+            except Exception:
                 pass
             else:
                 # 等待确认按钮消失

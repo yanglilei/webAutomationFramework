@@ -153,7 +153,7 @@ class FJRCMonitorCourse(BaseMonitorCourseTaskNode):
             total_time_js = "document.querySelector(\"%s\").textContent" % "div[class='pv-time-wrap pv-xxsmall-hide'] span:nth-child(3)"
             played_time = await self.execute_js(played_time_js)
             total_time = await self.execute_js(total_time_js)
-        except:
+        except Exception:
             # 没有找到已经播放完的时间
             self.logger.error("【%s】没有获取到时间，页面出现异常！" % self.content_name)
         else:
@@ -164,7 +164,7 @@ class FJRCMonitorCourse(BaseMonitorCourseTaskNode):
         ret = None
         try:
             ret = await self.get_elem_with_wait_by_xpath(5, "//em[@id='shipin']")
-        except:
+        except Exception:
             self.logger.error("【%s】没有获取到课程名称，页面出现异常！" % self.content_name)
         else:
             ret = await ret.text_content()

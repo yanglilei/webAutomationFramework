@@ -39,7 +39,7 @@ class HNGBLoginTaskNode(BaseLoginTaskNode):
             # 提取图片中的验证码
             try:
                 code = MyDdddOcr.extract_verify_code_from_bytes(await self.screenshot(element=captcha_img_elem))
-            except:
+            except Exception:
                 self.logger.error("提取图片中的验证码失败，重试提取..")
                 await asyncio.sleep(1)
                 continue
@@ -52,7 +52,7 @@ class HNGBLoginTaskNode(BaseLoginTaskNode):
             login_btn_element = await self.get_elem_by_xpath("//button[.//text()='立即登录']")
             try:
                 await login_btn_element.click()
-            except:
+            except Exception:
                 self.logger.exception("点击登录异常：")
                 # 刷新页面重试
                 await self.refresh()

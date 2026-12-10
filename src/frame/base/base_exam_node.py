@@ -66,7 +66,7 @@ class BaseMCQExamTaskNode(BasePYNode):
             while True:
                 if self.state == NodeState.PAUSED:
                     self.logger.info("考试暂停中，请确认已经在考试页面，要开始/继续考试，请手动点击开始按钮！")
-                    time.sleep(2)
+                    await asyncio.sleep(2)
                     continue
                 # 切到当前题目窗口
                 await self.switch_to_window_by_url_key("exam-ans")
@@ -88,12 +88,12 @@ class BaseMCQExamTaskNode(BasePYNode):
                                                       "options分": {}}
                     else:
                         self.logger.error(f"切换到下一题失败[原因：{desc}]，等待20秒，请手动触发到下一题！！")
-                        time.sleep(20)
+                        await asyncio.sleep(20)
                 else:
                     # 做题失败
                     self.logger.error("做题失败：请手动选择答案！")
-                    time.sleep(20)
-        except:
+                    await asyncio.sleep(20)
+        except Exception:
             self.logger.exception("做题失败：")
             ret = False
         else:
@@ -106,7 +106,7 @@ class BaseMCQExamTaskNode(BasePYNode):
                         await self.commit()
                         # 处理结果
                         await self.handle_after_commit()
-                    except:
+                    except Exception:
                         self.logger.exception("交卷失败，请人工处理：")
                         ret = False
         finally:
@@ -194,13 +194,13 @@ class BaseMCQExamTaskNode(BasePYNode):
             question_no, question_desc, question_elem = await self.get_question_info()
             if not question_desc:
                 self.logger.info("没有获取到题目，请在20秒内重新刷新页面！")
-                time.sleep(20)
+                await asyncio.sleep(20)
                 return True
             # 获取所有选项。题目有出来，选项会一起出来，所以此处无需再次判断
             options = await self.get_options()
-        except:
+        except Exception:
             self.logger.exception("获取题目或选项异常！请在30秒内手动完成当前题目！后续软件会做题继续！")
-            time.sleep(30)
+            await asyncio.sleep(30)
             return True
 
         # 保存当前题目信息
@@ -209,18 +209,18 @@ class BaseMCQExamTaskNode(BasePYNode):
 
         try:
             answer = await self.get_answers(question_no, question_desc, list(options.keys()))
-        except:
+        except Exception:
             self.logger.exception(f"【{question_desc}】获取答案异常！请在20秒内手动选择，并且点击下一题，软件会做题继续！")
-            time.sleep(20)
+            await asyncio.sleep(20)
             return True
 
         try:
             await  self.choose_options(answer, options)
             self.logger.info(f"【{question_no}.{question_desc}】选择答案：{answer}")
-        except:
+        except Exception:
             self.logger.error(
                 f"【{question_desc}】选择答案失败！请在20秒内手动选择，并且点击下一题，软件会做题继续！当前题目答案：{answer}")
-            time.sleep(20)
+            await asyncio.sleep(20)
             return True
         return True
 

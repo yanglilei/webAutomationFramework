@@ -43,7 +43,7 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
             try:
                 if not await self._enter_project():
                     return False, "没有【进入xx圈学习】按钮"
-            except:
+            except Exception:
                 self.logger.exception("进入圈子异常")
                 return False, "进入圈子异常"
 
@@ -114,7 +114,7 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
             # resp = requests.post(url, data=params, headers=headers)
             # resp = requests.post(url, headers=headers)
             resp = await self.context.request.post(url, headers=headers)
-        except:
+        except Exception:
             self.logger.error("用户【%s】获取考核结果异常" % self.username_showed)
             raise
         else:
@@ -224,7 +224,7 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
         if not await course.is_visible():
             try:
                 await course.scroll_into_view_if_needed(timeout=3000)
-            except:
+            except Exception:
                 pass
         # 展开课程
         if not await course.is_visible():
@@ -247,14 +247,14 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
         # 点击进入学习页面
         try:
             await self.js_click(course)
-        except:
+        except Exception:
             self.logger.exception(f"用户【{self.username_showed}】点击进入课程【{course_name}】失败")
             return False, "点击进入课程失败"
         else:
             # await asyncio.sleep(2)
             try:
                 await self.switch_to_window_by_url_key("intoSelectCourseVideo")
-            except:
+            except Exception:
                 return False, "进入课程失败，没有弹出课程的窗口"
         return True, course_name
 

@@ -487,7 +487,7 @@ class PlaywrightWebOperator:
         try:
             locator = context.locator(selector)
             return await locator.all()
-        except:
+        except Exception:
             return []
 
     async def get_elems_by_xpath(self, xpath: str, iframe=None) -> List[Locator]:
@@ -654,7 +654,7 @@ class PlaywrightWebOperator:
         try:
             locator = context.locator(locator)
             return False if not await locator.is_visible() else locator.first
-        except:
+        except Exception:
             return False
 
     async def is_elem_visible_by_xpath(self, xpath: str, iframe=None) -> Locator | bool:
@@ -685,7 +685,7 @@ class PlaywrightWebOperator:
         try:
             ret = context.locator(selector)
             return False if await ret.count() == 0 else True
-        except:
+        except Exception:
             return False
 
     async def is_elem_exists_by_xpath(self, xpath, iframe=None) -> bool:
@@ -721,7 +721,7 @@ class PlaywrightWebOperator:
                 await locator_obj.first.wait_for(timeout=timeout, state="hidden")
             else:
                 await locator.first.wait_for(timeout=timeout, state="hidden")
-        except:
+        except Exception:
             pass
 
     async def wait_for_disappeared_by_xpath(self, wait_time: float, xpath: str, iframe=None):
@@ -762,7 +762,7 @@ class PlaywrightWebOperator:
         """
         try:
             return await self.get_current_page().wait_for_event("dialog", timeout=1.0)
-        except:
+        except Exception:
             return False
 
     async def accept_dialog(self, dialog: Dialog, prompt_text=""):
@@ -785,7 +785,7 @@ class PlaywrightWebOperator:
                 locator_obj = context.locator(locator)
                 await locator_obj.first.wait_for(timeout=timeout, state="visible")
                 return locator_obj.first
-        except:
+        except Exception:
             return False
 
     async def wait_for_visible_by_xpath(self, wait_time: float, xpath: str, iframe=None) -> Locator | bool:
@@ -818,7 +818,7 @@ class PlaywrightWebOperator:
             ret = context.locator(locator)
             await ret.first.wait_for(timeout=wait_time * 1000, state="attached")
             return ret.first
-        except:
+        except Exception:
             return False
 
     async def is_elem_exists_with_wait_by_xpath(self, wait_time: float, xpath: str, iframe=None) -> Locator | bool:
