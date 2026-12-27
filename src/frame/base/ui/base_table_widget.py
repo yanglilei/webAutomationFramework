@@ -18,6 +18,9 @@ from PyQt5.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QL
                              QProgressDialog, QMenu, QCheckBox, QHeaderView, QDialog, QFormLayout, QFileDialog,
                              QListWidget, QListWidgetItem, QTextEdit)
 
+from src.frame.base.ui.management_table import (
+    ManagementTable, TablePagination, add_filter_buttons, next_table_sort, page_count, show_table_sort,
+)
 from src.frame.common.constants import Constants
 from src.frame.common.exceptions import BusinessException
 from src.frame.common.sys_config import SysConfig
@@ -416,6 +419,9 @@ class BaseTableWidget(QWidget):
     # 清空所有数据成功信号（异步操作数据时使用）
     clear_all_finished = pyqtSignal(bool, str, object)
 
+    management_columns = ()
+    management_widths = {"id": 56, "name": 200, "create_time": 160, "update_time": 160}
+    add_button_label = "新增记录"
     batch_delete_label = "批量删除"
     batch_delete_prompt = "确定要删除选中的{count}条记录吗？"
 
@@ -465,7 +471,13 @@ class BaseTableWidget(QWidget):
         self.search_progress_dialog: Optional[QProgressDialog] = None  # 搜索进度对话框
         self.query_widgets = {}  # 搜索条件
         self.main_layout = QVBoxLayout()  # 主布局
-        self.table = QTableWidget()  # 表格控件
+        self.table = ManagementTable() if self.management_columns else QTableWidget()
+        if self.management_columns:
+            self.selected_keys = self.table.checked_keys
+            self.applied_condition = {}
+            self.management_order = None
+            self.management_total = 0
+            self.table.checks_changed.connect(self._sync_managed_checks)
         ###### 异步加载数据 ######
         self.current_page_rows = set()
         self.async_task_scheduler = AsyncTaskScheduler()  # 异步DB任务调度器
@@ -483,7 +495,10 @@ class BaseTableWidget(QWidget):
         self.first_load_data()
 
     def first_load_data(self):
-        self.async_get_data(self.first_load_success, True)  # 异步刷新表格数据
+        if self.management_columns:
+            self._request_management_page(condition=self.build_query_condition())
+        else:
+            self.async_get_data(self.first_load_success, True)  # 异步刷新表格数据
 
     def first_load_success(self, status: bool, msg: str, payloads: object):
         self.on_first_load_success(payloads)
@@ -744,7 +759,7 @@ class BaseTableWidget(QWidget):
         self.export_progress_dialog.show()
         self.export_progress_dialog.setWindowModality(Qt.WindowModal)  # 阻塞父窗口但不冻结UI
         self.async_task_scheduler.submit_task(
-            self.get_records, self.build_query_condition(), 1, 0,
+            self.get_records, self.applied_condition if self.management_columns else self.build_query_condition(), 1, 0,
             finished_callback=self.start_export)
 
         # 启动后台线程获取数据
@@ -818,10 +833,12 @@ class BaseTableWidget(QWidget):
         # self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         # 自定义的列宽自适应
         # self.set_column_width_adaptive()
-        # 多选列处理
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header = self.table.horizontalHeader()
+        if self.management_columns:
+            header.sectionClicked.connect(self._sort_management_table)
+        else:
+            for column in range(3):
+                header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         # self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         # self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
 
@@ -894,6 +911,9 @@ class BaseTableWidget(QWidget):
 
     def select_all_current_page(self):
         """全选当前页"""
+        if self.management_columns:
+            self.table.set_checks(self.selected_keys | {key for _, key in self.table.page_rows()})
+            return
         for row in self.current_page_rows:
             self._set_row_selected(row, True)
 
@@ -913,6 +933,9 @@ class BaseTableWidget(QWidget):
 
     def invert_selection_current_page(self):
         """反选当前页"""
+        if self.management_columns:
+            self.table.set_checks(self.selected_keys ^ {key for _, key in self.table.page_rows()})
+            return
         for row in self.current_page_rows:
             self._set_row_selected(row, row not in self.selected_rows)
 
@@ -924,6 +947,11 @@ class BaseTableWidget(QWidget):
         record = self.current_page_records[row]
         row_key = self.get_row_key(record)
         if row_key is None:
+            return
+
+        if self.management_columns:
+            keys = self.selected_keys | {row_key} if selected else self.selected_keys - {row_key}
+            self.table.set_checks(keys)
             return
 
         cell_widget = self.table.cellWidget(row, 0)
@@ -952,15 +980,16 @@ class BaseTableWidget(QWidget):
         batch_layout = QHBoxLayout()
 
         # 全选/反选按钮
-        btn_select_all = QPushButton("全选本页")
-        btn_select_all.clicked.connect(self.select_all_current_page)
+        if not self.management_columns:
+            btn_select_all = QPushButton("全选本页")
+            btn_select_all.clicked.connect(self.select_all_current_page)
+            batch_layout.addWidget(btn_select_all)
         btn_invert_select = QPushButton("反选本页")
         btn_invert_select.clicked.connect(self.invert_selection_current_page)
         btn_clear_selection = QPushButton("清空选择")
         btn_clear_selection.clicked.connect(self.clear_selection)
         self.lbl_selected = QLabel("已选 0 条")
         self.lbl_selected.setToolTip("选中数量包含其他页面")
-        batch_layout.addWidget(btn_select_all)
         batch_layout.addWidget(btn_invert_select)
         batch_layout.addWidget(btn_clear_selection)
         batch_layout.addWidget(self.lbl_selected)
@@ -969,7 +998,7 @@ class BaseTableWidget(QWidget):
         actions = QHBoxLayout() if separate_actions else batch_layout
 
         # 新增按钮
-        btn_add = QPushButton("新增记录")
+        btn_add = QPushButton(self.add_button_label)
         btn_add.clicked.connect(self.show_add_dialog)
         if self.is_support_add:
             actions.addWidget(btn_add)
@@ -1003,6 +1032,9 @@ class BaseTableWidget(QWidget):
 
     def clear_selection(self):
         """清空所有页面的选择状态。"""
+        if self.management_columns:
+            self.table.set_checks(set())
+            return
         self.selected_rows.clear()
         self.selected_keys.clear()
         self.selected_records.clear()
@@ -1015,6 +1047,17 @@ class BaseTableWidget(QWidget):
                 checkbox_list[0].blockSignals(True)
                 checkbox_list[0].setChecked(False)
                 checkbox_list[0].blockSignals(False)
+        self._update_selection_label()
+
+    def _sync_managed_checks(self):
+        self.selected_rows = {
+            row for row, key in self.table.page_rows() if key in self.selected_keys
+        }
+        self.selected_records = {
+            key: record for key, record in self.selected_records.items() if key in self.selected_keys
+        }
+        for row in self.selected_rows:
+            self.selected_records[self.table.key_at(row)] = self.current_page_records[row]
         self._update_selection_label()
 
     def _update_selection_label(self):
@@ -1093,9 +1136,15 @@ class BaseTableWidget(QWidget):
                     query_layout.addWidget(widget)
                     self.query_widgets[field_cfg.field_name] = widget
 
-        self.btn_query = QPushButton("查询")
-        self.btn_query.clicked.connect(lambda: self.search_with_progress("正在查询中..."))
-        query_layout.addWidget(self.btn_query)
+        if self.management_columns:
+            query_layout.setSpacing(4)
+            self.btn_query = add_filter_buttons(
+                query_layout, self.query_widgets.values(), self.search_with_progress, self._reset_management_filters
+            )
+        else:
+            self.btn_query = QPushButton("查询")
+            self.btn_query.clicked.connect(lambda: self.search_with_progress("正在查询中..."))
+            query_layout.addWidget(self.btn_query)
         return query_layout
 
     def _add_combox_items(self, widget, status, msg, items: List[tuple[str, Any]]):
@@ -1122,9 +1171,20 @@ class BaseTableWidget(QWidget):
     def init_table_headers(self):
         """初始化表头"""
         headers = [TableHeader('选择', '_checkbox')] + self.get_headers()
+        if self.management_columns:
+            headers[0].show_name = ""
+            headers.append(TableHeader("操作", "_actions", is_add_visible=False, is_edit_visible=False))
         self._table_headers = headers
-        self.table.setColumnCount(len(headers))
-        self.table.setHorizontalHeaderLabels([h.show_name for h in headers])
+        labels = [header.show_name for header in headers]
+        if self.management_columns:
+            self.table.set_columns(labels)
+            for column, header in enumerate(headers):
+                width = self.management_widths.get(header.field_name)
+                if width is not None:
+                    self.table.setColumnWidth(column, width)
+        else:
+            self.table.setColumnCount(len(headers))
+            self.table.setHorizontalHeaderLabels(labels)
         # 保留旧属性供子类使用。表格内部按列索引读取字段，避免重名表头互相覆盖。
         self.field_map = {h.show_name: h.field_name for h in headers}
 
@@ -1149,7 +1209,92 @@ class BaseTableWidget(QWidget):
 
     def async_refresh_table(self):
         """异步刷新表格数据"""
-        self.async_get_data(self.render_table)
+        if self.management_columns:
+            self._request_management_page()
+        else:
+            self.async_get_data(self.render_table)
+
+    def _reset_management_filters(self):
+        for widget in self.query_widgets.values():
+            if isinstance(widget, QComboBox):
+                widget.setCurrentIndex(0)
+            else:
+                widget.clear()
+        self.search_with_progress()
+
+    def _show_management_sort(self):
+        if self.management_order is None:
+            show_table_sort(self.table, None)
+            return
+        field, descending = self.management_order
+        column = next(i for i, header in enumerate(self._table_headers) if header.field_name == field)
+        show_table_sort(self.table, column, descending)
+
+    def _sort_management_table(self, column):
+        self._show_management_sort()
+        field = self._table_headers[column].field_name
+        if field in self.management_columns:
+            order = next_table_sort(self.management_order, field)
+            self._request_management_page(page=1, order=order)
+
+    def _fetch_management_page(self, condition, page, size, order, checked_keys):
+        ordered_condition = dict(condition, _table_sort=order)
+        records, total = self.get_records(ordered_condition, page, size)
+        while page > page_count(total, size):
+            page = page_count(total, size)
+            records, total = self.get_records(ordered_condition, page, size)
+
+        selected = {}
+        for start in range(0, len(checked_keys), 100):
+            ids = checked_keys[start:start + 100]
+            matching, _ = self.get_records(dict(condition, _table_ids=ids), 1, len(ids))
+            selected.update((self.get_row_key(row), row) for row in matching)
+        return page, records, total, selected
+
+    def _request_management_page(self, *, condition=None, page=None, size=None, order=None):
+        condition = self.applied_condition if condition is None else condition
+        changed = condition != self.applied_condition
+        page = self.page_num if page is None else page
+        size = self.page_size if size is None else size
+        order = self.management_order if order is None else order
+        checked_keys = tuple(self.selected_keys) if not changed else ()
+        self._table_request_seq += 1
+        request_seq = self._table_request_seq
+        self.table.setEnabled(False)
+        self.pager.set_status("正在加载…")
+
+        def finished(success, message, payload):
+            if request_seq != self._table_request_seq:
+                return
+            self.table.setEnabled(True)
+            if not success:
+                self.pager.update_page(self.page_num, self.page_size, self.management_total)
+                self.pager.set_status(
+                    f"查询失败：{message}",
+                    lambda: self._request_management_page(condition=condition, page=page, size=size, order=order),
+                )
+                return
+
+            current_page, records, total, selected = payload
+            if changed:
+                self.clear_selection()
+            else:
+                self.selected_keys.difference_update(set(checked_keys) - selected.keys())
+                self.selected_records.update(selected)
+            self.applied_condition = condition
+            self.page_num, self.page_size = current_page, size
+            self.management_order, self.management_total = order, total
+            self.on_management_query_committed()
+            self.render_table(True, "", (records, total))
+            self.pager.set_status("" if total else "暂无符合条件的记录")
+            self._show_management_sort()
+
+        self.async_task_scheduler.submit_task(
+            self._fetch_management_page, condition, page, size, order, checked_keys, finished_callback=finished
+        )
+
+    def on_management_query_committed(self):
+        """供有特殊筛选入口的管理列表同步界面状态。"""
 
     def render_table(self, status: bool, msg: str, table_data: Any):
         """刷新表格数据"""
@@ -1163,46 +1308,21 @@ class BaseTableWidget(QWidget):
         data_list, total = table_data
         self.current_page_records = list(data_list)
         self.selected_rows.clear()
+        if self.management_columns:
+            self.table.setRowCount(0)
         self.table.setRowCount(len(data_list))
         for row, data in enumerate(data_list):
             row_key = self.get_row_key(data)
-            if row_key is not None:
-                self.selected_records[row_key] = data
-
-            # 复选框列
-            # chk = QCheckBox()
-            # chk.stateChanged.connect(lambda state, r=row: self.update_selection(state, r))
-            # self.table.setCellWidget(row, 0, chk)
-            check_box = QCheckBox()
-            check_box.stateChanged.connect(lambda state, r=row: self.update_selection(state, r))
-            check_box.setStyleSheet("margin: 0 auto;")  # 设置水平居中样式
-            check_box.setStyleSheet(
-                """QCheckBox::indicator { 
-                    width: 25px; 
-                    height: 25px; 
-                } 
-                """
-            )
-            # check_box.setStyleSheet("QWidget { background-color: white; }")
-            cell_widget = QWidget()
-            layout = QHBoxLayout(cell_widget)
-            layout.addWidget(check_box)
-            layout.setAlignment(Qt.AlignCenter)  # 整体布局在单元格中居中
-            layout.setContentsMargins(0, 0, 0, 0)
-            cell_widget.setLayout(layout)
-            cell_widget.setStyleSheet("QWidget { background-color: white; }")
-            check_box.blockSignals(True)
-            check_box.setChecked(row_key in self.selected_keys)
-            check_box.blockSignals(False)
-            if row_key in self.selected_keys:
-                self.selected_rows.add(row)
-            # cell_widget.setBackground(QBrush(QColor(255, 255, 255)))
-            self.table.setCellWidget(row, 0, cell_widget)
-            # self.table.setItem(row, 0, cell_widget)
-            # self.table.item(row, 0).setBackground(QColor(255, 255, 255))
+            if self.management_columns:
+                self.table.add_row_check(row, row_key)
+                self._add_management_row_menu(row, row_key)
+            else:
+                self._add_legacy_row_checkbox(row, row_key)
+                if row_key is not None:
+                    self.selected_records[row_key] = data
 
             # 数据列
-            for col in range(1, self.table.columnCount()):
+            for col in range(1, self.table.columnCount() - bool(self.management_columns)):
                 field_name = self._table_headers[col].field_name
                 value = data.get(field_name, "")
                 if isinstance(value, datetime):
@@ -1211,37 +1331,70 @@ class BaseTableWidget(QWidget):
                     value = value.strftime("%Y-%m-%d")
                 elif mapping_val := self.field_mapping(field_name, value):
                     value = mapping_val
-                # elif isinstance(value, bool):
-                #     value = "是" if value else "否"
                 elif value is None:
                     value = ""
                 else:
                     value = str(value)
 
                 if self.is_rich_text(value):
-                    label = QLabel(value)
-                    # 放入单元格
-                    self.table.setCellWidget(row, col, label)
+                    self.table.setCellWidget(row, col, QLabel(value))
                 else:
-                    # value = str(data.get(field_name, ""))
                     item = QTableWidgetItem(value)
-                    # item.setFlags(item.flags() | Qt.ItemIsSelectable)  # 确保可选择
-                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)  # 禁用编辑
+                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     self.table.setItem(row, col, item)
 
-        calculated_total_pages = max(1, (total + self.page_size - 1) // self.page_size)
+        calculated_total_pages = page_count(total, self.page_size)
+        self.current_page_rows = set(range(self.table.rowCount()))
+        self.total_pages = calculated_total_pages
+        if self.management_columns:
+            self.pager.update_page(self.page_num, self.page_size, total)
+            self.table.update_page_check()
+            self._sync_managed_checks()
+            return
         if self.page_num > calculated_total_pages:
             self.page_num = calculated_total_pages
-            self.total_pages = calculated_total_pages
             self.async_get_data(self.render_table)
             return
 
-        self.total_pages = calculated_total_pages
         self.lbl_total.setText(f"共{total}条")
         self.lbl_page.setText(f"{self.page_num}/{self.total_pages}")
         self.update_pagination(total)
-        self.current_page_rows = set(range(self.table.rowCount()))
         self._update_selection_label()
+
+    def _add_legacy_row_checkbox(self, row, row_key):
+        check_box = QCheckBox()
+        check_box.setStyleSheet("QCheckBox::indicator { width: 25px; height: 25px; }")
+        check_box.setChecked(row_key in self.selected_keys)
+        check_box.stateChanged.connect(lambda state: self.update_selection(state, row))
+        cell = QWidget()
+        layout = QHBoxLayout(cell)
+        layout.addWidget(check_box)
+        layout.setAlignment(Qt.AlignCenter)
+        layout.setContentsMargins(0, 0, 0, 0)
+        cell.setStyleSheet("QWidget { background-color: white; }")
+        self.table.setCellWidget(row, 0, cell)
+        if row_key in self.selected_keys:
+            self.selected_rows.add(row)
+
+    def _add_management_row_menu(self, row, key):
+        button = QPushButton("更多")
+        button.setAutoDefault(False)
+        button.clicked.connect(lambda: self._show_management_row_menu(
+            key, button.mapToGlobal(button.rect().bottomLeft())
+        ))
+        actions = self.table.add_row_actions(row)
+        actions.addWidget(button)
+        actions.addStretch()
+
+    def _show_management_row_menu(self, key, position):
+        menu = self.create_context_menu()
+        action = menu.exec_(position)
+        if action is None:
+            return
+        for row, row_key in self.table.page_rows():
+            if row_key == key:
+                self.handle_menu_action(action, row)
+                break
 
     def is_rich_text(self, text: str) -> bool:
         """
@@ -1359,6 +1512,11 @@ class BaseTableWidget(QWidget):
 
     def create_pagination_ui(self):
         """创建分页组件"""
+        if self.management_columns:
+            self.pager = TablePagination()
+            self.pager.page_requested.connect(lambda page: self._request_management_page(page=page))
+            self.pager.size_requested.connect(lambda size: self._request_management_page(page=1, size=size))
+            return self.pager
         pagination_layout = QHBoxLayout()
 
         self.lbl_total = QLabel("共0条")
@@ -1478,6 +1636,9 @@ class BaseTableWidget(QWidget):
         self.render_table(status, msg, payloads)
 
     def search_with_progress(self, progress_dialog_show_text="正在查询中..."):
+        if self.management_columns:
+            self._request_management_page(condition=self.build_query_condition(), page=1)
+            return
         self.prepare_for_search(progress_dialog_show_text)
         # QApplication.processEvents()  # 强制刷新UI
         self.async_get_data(self.on_search_finished)
@@ -1550,6 +1711,11 @@ class BaseTableWidget(QWidget):
         return menu
 
     def show_context_menu(self, pos):
+        if self.management_columns:
+            index = self.table.indexAt(pos)
+            if index.isValid():
+                self._show_management_row_menu(self.table.key_at(index.row()), self.table.viewport().mapToGlobal(pos))
+            return
         row = self.table.rowAt(pos.y())
         if row >= 0:
             menu = self.create_context_menu()

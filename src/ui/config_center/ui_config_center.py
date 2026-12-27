@@ -31,6 +31,10 @@ class ConfigCenterWidget(BaseTabWidget):
             layout = QVBoxLayout(slot)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addWidget(page)
+        elif index == 5:
+            self.components.refresh()
+        elif index == 2:
+            self.tab_node_page.async_refresh_table()
         elif index == 1:
             self.tab_create_task.async_refresh_table()
 
@@ -51,6 +55,11 @@ class ConfigCenterWidget(BaseTabWidget):
             self.tab_project_page = ProjectPage()
             return self.tab_project_page
 
+        if index == 5:
+            from src.ui.config_center.ui_components import ComponentPage
+            self.components = ComponentPage()
+            return self.components
+
         from src.ui.config_center.ui_global_settings import GlobalSettingsPage
 
         self.tab_data_dict_page = GlobalSettingsPage()
@@ -58,8 +67,9 @@ class ConfigCenterWidget(BaseTabWidget):
 
     def add_tab_widgets(self) -> List[TabWidgetInfo]:
         return [TabWidgetInfo("快速创建", self.tab_quick_create),
-                TabWidgetInfo("任务模板", QWidget()),
+                TabWidgetInfo("本地模板", QWidget()),
                 TabWidgetInfo("节点列表", QWidget()),
                 TabWidgetInfo("项目列表", QWidget()),
                 TabWidgetInfo("全局设置", QWidget()),
+                TabWidgetInfo("组件管理", QWidget()),
                 ]

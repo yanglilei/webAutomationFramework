@@ -6,6 +6,7 @@ from src.frame.base.ui.base_table_widget import BaseTableWidget, EditableField, 
     QueryField
 from src.frame.common.exceptions import BusinessException
 from src.frame.dao.db_manager import db
+from src.frame.services.task_type_catalog import TaskTypeTable, type_labels
 from src.frame.services.global_config_service import GlobalConfigService
 from src.ui.widgets.config_dialog import open_config
 from src.ui.config_center.ui_config_task_node import UIConfigTaskNodes
@@ -31,7 +32,7 @@ class AsyncImportWorker(BaseAsyncImportWorker):
         return True
 
 
-class UITaskTmpl(BaseTableWidget):
+class UITaskTmpl(TaskTypeTable, BaseTableWidget):
     """
     任务模板表
     """
@@ -40,9 +41,6 @@ class UITaskTmpl(BaseTableWidget):
         self.dao = db.task_tmpl_dao
         self.project_dao = db.project_dao
         self.task_tmpl_dao = db.task_tmpl_dao
-        self.business_type_mapping = {"learning": "学习", "exam": "考试", "login": "登录", "score": "查询成绩",
-                                      "choose_course": "选课", "upload": "上传作业", "download": "下载证书",
-                                      "collect": "采集信息"}
         self.start_mode_mapping = {1: "有用户", 0: "无用户"}
         self.status_mapping = {1: "启用", 0: "停用"}
         self.is_quit_browser_when_finished_mapping = {1: "是", 0: "否"}
@@ -50,6 +48,7 @@ class UITaskTmpl(BaseTableWidget):
         self.project_options = []
         self.config_task_nodes_action = None
         super().__init__(False, True, True, False, True)
+        self.watch_task_types()
 
     def get_headers(self) -> List[TableHeader]:
         # TODO pause by zcy 必须要支持隐藏列，否则在编辑时，若project_id没传而改成传project_name会抛出异常
@@ -58,7 +57,7 @@ class UITaskTmpl(BaseTableWidget):
             TableHeader('项目名称', 'project_id', False),
             TableHeader('项目名称', 'project_name', is_add_visible=False, is_edit_visible=False),
             TableHeader('任务模板名称', 'name'),
-            TableHeader('业务类型', 'business_type'),
+            TableHeader('任务类型', 'business_type'),
             TableHeader('域名', 'domain'),
             TableHeader('登录间隔（秒）', 'login_interval'),
             TableHeader('退出浏览器', 'is_quit_browser_when_finished'),
@@ -123,12 +122,12 @@ class UITaskTmpl(BaseTableWidget):
 
     def get_edit_metadata(self) -> dict:
         projects = self.project_dao.get_all()
-        project_options = [(project.get("name"), project.get("id")) for project in projects]
+        project_options = [(project["name"] + ("（已归档）" if project.get("archived") else ""), project["id"]) for project in projects]
 
         return {"project_id": EditableField("project_id", "select", project_options),
                 "start_node_id": EditableField("start_node_id", "text", visible=False),
                 "business_type": EditableField("business_type", "select",
-                                               [(value, key) for key, value in self.business_type_mapping.items()]),
+                                               [(value, key) for key, value in self.business_type_mapping.items() if key != "full"]),
                 "is_quit_browser_when_finished": EditableField("is_quit_browser_when_finished", "select",
                                                                [(value, key) for key, value in
                                                                 self.is_quit_browser_when_finished_mapping.items()]),
@@ -141,6 +140,8 @@ class UITaskTmpl(BaseTableWidget):
 
     def get_add_metadata(self) -> dict:
         metadata = self.get_edit_metadata()
+        metadata["business_type"] = EditableField("business_type", "select",
+                                                     [(v, k) for k, v in type_labels(available_only=True).items()])
         metadata["status"].visible = False
         metadata["update_time"].visible = False
         metadata["create_time"].visible = False
@@ -167,7 +168,7 @@ class UITaskTmpl(BaseTableWidget):
 
     def get_query_fields(self) -> List[QueryField]:
         return [
-            QueryField('select', '业务类型', 'business_type', [(value, key) for key, value in self.business_type_mapping.items()]),
+            QueryField('select', '任务类型', 'business_type', [(value, key) for key, value in self.business_type_mapping.items() if key != 'full']),
             QueryField('text', '任务模板名称', 'name', placeholder="请输入任务模板名称...")
         ]
 

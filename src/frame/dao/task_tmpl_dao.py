@@ -219,6 +219,8 @@ CREATE INDEX IF NOT EXISTS idx_tb_task_tmpl_business_type ON tb_task_tmpl(busine
                    "is_quit_browser_when_finished", "start_node_id", "status", "start_mode"}
         if not update_info or not update_info.keys() <= allowed:
             raise BusinessException("模板修改字段无效")
+        if "status" in update_info and update_info["status"] not in (0, 1):
+            raise BusinessException("模板状态无效")
         fields = dict(update_info)
         with self.get_db_connection(write=True) as conn:
             if "start_node_id" in fields:

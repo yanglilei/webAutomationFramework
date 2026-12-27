@@ -301,7 +301,12 @@ class BatchConfigDialog(QDialog):
                 self.tabs.setCurrentWidget(self.parameters)
                 self.status.setText(str(exc))
                 return
-            keys = [field.key for field in resolved.registry.fields(BATCH) if NODE in field.scopes]
+            from src.frame.services.component_library import editable, extend_preview
+            node = next(n for n in snapshot["task_nodes"] if str(n["node_id"]) == node_id)
+            spec = json.loads(node.get("component_definition") or "null")
+            extend_preview(resolved,spec)
+            keys = [field.key for field in resolved.registry.fields(BATCH)
+                    if NODE in field.scopes and editable(spec, field.key, "batch")]
             self.node_forms[node_id] = BatchParameterForm(resolved, local, keys)
             self.node_stack.addWidget(self.node_forms[node_id])
         self.node_stack.setCurrentWidget(self.node_forms[node_id])

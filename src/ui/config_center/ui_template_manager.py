@@ -1,37 +1,33 @@
 """任务模板管理页，复用现有表格的查询、分页和基本编辑。"""
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QDialog, QHeaderView, QInputDialog, QMenu, QMessageBox, QPushButton, QVBoxLayout,
+    QComboBox, QDialog, QInputDialog, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
 from src.frame.base.ui.base_table_widget import TableHeader,QueryField,EditableField
 from src.frame.services.template_service import TemplateService
+from src.frame.services.task_type_catalog import type_labels
 from src.ui.config_center.ui_task_tmpl import UITaskTmpl
 from src.ui.config_center.ui_config_task_node import UIConfigTaskNodes
 from src.ui.config_center.ui_template_defaults import TemplateDefaultsDialog
 from src.ui.config_center.ui_global_settings import confirm_changes
-from src.ui.widgets.desktop_style import style_table_filters
 
 
 class TemplateManagerPage(UITaskTmpl):
+    management_columns = ("id", "name", "project_name", "start_node_name", "status")
+    management_widths = {"id": 56, "project_name": 160, "name": 260, "start_node_name": 160}
+    add_button_label = "新增模板"
     batch_delete_label=None
 
     def __init__(self):
+        self.copy_ids = ()
         self.service=TemplateService()
         super().__init__()
-        style_table_filters(self.query_widgets.values(), self.btn_query)
-        self.status_mapping[2]="已归档"
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.Interactive)
-        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.table.resizeColumnsToContents()
-        initial_widths = {"id": 56, "project_name": 160, "name": 260, "start_node_name": 160}
-        for index, column in enumerate(self._table_headers):
-            if column.field_name in initial_widths:
-                header.resizeSection(index, max(header.sectionSize(index), initial_widths[column.field_name]))
 
     def get_headers(self):
         headers=super().get_headers()
         headers.insert(1,TableHeader("收藏","favorite",is_add_visible=False,is_edit_visible=False))
+        headers.append(TableHeader("模板来源","crm_origin",is_add_visible=False,is_edit_visible=False))
         headers.append(TableHeader("起始节点","start_node_name",is_add_visible=False,is_edit_visible=False))
         for header in headers:
             if header.field_name in ("domain","login_interval","is_quit_browser_when_finished","start_node_id","create_time","update_time"):
@@ -39,19 +35,14 @@ class TemplateManagerPage(UITaskTmpl):
         return headers
 
     def create_toolbar_layout(self):
-        layout=super().create_toolbar_layout()
-        for index in range(layout.count()):
-            widget=layout.itemAt(index).widget()
-            if isinstance(widget,QPushButton) and widget.text()=="新增记录":
-                widget.setText("新增模板")
-        return layout
+        return super().create_toolbar_layout(separate_actions=True)
 
     def get_records(self,condition,page=1,page_size=0):
-        return self.service.list(condition,page,page_size)
+        return self.service.list(condition,page,page_size, source="local")
 
     def get_query_fields(self):
-        return [QueryField("select","业务类型","business_type",[(v,k) for k,v in self.business_type_mapping.items()],min_width=100),
-                QueryField("select","状态","status",[("启用",1),("停用",0),("已归档",2)],min_width=100),
+        return [QueryField("select","任务类型","business_type",[(v,k) for k,v in self.business_type_mapping.items() if k!="full"],min_width=100),
+                QueryField("select","状态","status",[(label, value) for value, label in self.status_mapping.items()],min_width=100),
                 QueryField("select","收藏","favorite",[("仅收藏",1)],min_width=100),
                 QueryField("text","搜索","name",placeholder="模板名 / 项目 / 域名")]
 
@@ -65,6 +56,8 @@ class TemplateManagerPage(UITaskTmpl):
     def get_add_metadata(self):
         # 新模板的运行参数使用默认值，创建后从默认参数面板编辑。
         metadata=self.get_edit_metadata()
+        metadata["business_type"]=EditableField("business_type","select",
+                                               [(v,k) for k,v in type_labels(available_only=True).items()])
         for key in ("status","login_interval","is_quit_browser_when_finished","update_time","create_time","start_node_id"):
             metadata[key].visible=False
         return metadata
@@ -90,11 +83,38 @@ class TemplateManagerPage(UITaskTmpl):
         menu.addAction("复制模板",lambda:self._single(self.copy_template))
         menu.addAction("收藏 / 取消收藏",lambda:self._single(self.toggle_favorite))
         menu.addSeparator()
-        for title,status in (("启用选中模板",1),("停用选中模板",0),("归档选中模板",2)):
+        for title,status in (("启用选中模板",1),("停用选中模板",0)):
             action = menu.addAction(title)
             action.triggered.connect(lambda _checked, status=status: self.set_selected_status(status))
+        menu.addSeparator()
+        menu.addAction("永久删除选中模板…", self.delete_selected)
         extra.setMenu(menu)
-        return [flow,params,extra]
+        self.show_all = QPushButton("显示全部模板")
+        self.show_all.clicked.connect(lambda: self.show_copies([]))
+        self.show_all.hide()
+        return [self.show_all, flow, params, extra]
+
+    def build_query_condition(self):
+        condition = super().build_query_condition()
+        if self.copy_ids:
+            condition["copy_ids"] = self.copy_ids
+        return condition
+
+    def show_copies(self, ids):
+        self.copy_ids = tuple(ids)
+        for widget in self.query_widgets.values():
+            if isinstance(widget, QComboBox):
+                widget.setCurrentIndex(0)
+            else:
+                widget.clear()
+        self._request_management_page(condition=self.build_query_condition(), page=1)
+
+    def on_management_query_committed(self):
+        self.show_all.setVisible(bool(self.applied_condition.get("copy_ids")))
+
+    def search_with_progress(self, *args):
+        self.copy_ids = ()
+        super().search_with_progress(*args)
 
     def _single(self,operation):
         selected=self.get_selected_rows()
@@ -114,7 +134,7 @@ class TemplateManagerPage(UITaskTmpl):
             new_id = self.service.copy(template_id, None if name.strip() == suggested_name else name)
             self.clear_selection()
             self.async_refresh_table()
-            QMessageBox.information(self,"复制成功",f"已创建独立模板 ID {new_id}，状态为停用。配置完成后可启用。")
+            QMessageBox.information(self,"复制成功",f"已创建独立模板 ID {new_id}。")
         except Exception as exc:
             QMessageBox.warning(self,"复制失败",str(exc))
 
@@ -125,12 +145,58 @@ class TemplateManagerPage(UITaskTmpl):
         except Exception as exc:
             QMessageBox.warning(self,"收藏失败",str(exc))
 
+    @staticmethod
+    def _show_details(box, lines):
+        details = "\n".join(lines)
+        if len(details) <= 380 and details.count("\n") < 8:
+            box.setInformativeText(details)
+        else:
+            preview = "\n".join(details.split("\n", 5)[:5])[:300]
+            box.setInformativeText(preview + "…\n展开详细信息查看完整清单。")
+            box.setDetailedText(details)
+
+    def _deletion_report(self, title, message, skipped):
+        box = QMessageBox(QMessageBox.Information, title, message, QMessageBox.Ok, self)
+        box.setTextFormat(Qt.PlainText)
+        self._show_details(box, skipped)
+        box.exec_()
+        box.deleteLater()
+
+    def delete_selected(self):
+        rows = self.get_selected_rows()
+        if not rows:
+            QMessageBox.warning(self, "永久删除", "请先勾选本地模板")
+            return
+        try:
+            ready, skipped = self.service.deletion_plan(rows)
+            if not ready:
+                self._deletion_report("没有可删除的模板", f"已跳过 {len(skipped)} 个模板。", skipped)
+                return
+            box = QMessageBox(QMessageBox.Warning, "永久删除本地模板",
+                              f"将永久删除 {len(ready)} 个模板，跳过 {len(skipped)} 个。删除后无法恢复。"
+                              "共享节点、组件、项目及 CRM 中的模板不受影响。",
+                              QMessageBox.Yes | QMessageBox.Cancel, self)
+            box.setTextFormat(Qt.PlainText)
+            box.setDefaultButton(QMessageBox.Cancel)
+            details = ["删除 #{} {}".format(r["id"], r["name"]) for r in ready]
+            details.extend("跳过 " + line for line in skipped)
+            self._show_details(box, details)
+            confirmed = box.exec_() == QMessageBox.Yes
+            box.deleteLater()
+            if not confirmed:
+                return
+            removed, changed = self.service.deletion_plan(ready, commit=True)
+            skipped += changed
+            self.clear_selection()
+            self.async_refresh_table()
+            self._deletion_report("删除结果", f"已删除 {len(removed)} 个，跳过 {len(skipped)} 个。", skipped)
+        except Exception as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
+
     def set_selected_status(self,status):
         rows=self.get_selected_rows()
         if not rows:
             QMessageBox.warning(self,"提示","请勾选模板")
-            return
-        if status==2 and QMessageBox.question(self,"确认归档","归档后不再出现在新任务的模板选择器中，保留历史任务和模板配置。确定继续？")!=QMessageBox.Yes:
             return
         try:
             self.service.set_status([r["id"] for r in rows],status)

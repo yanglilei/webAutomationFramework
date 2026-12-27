@@ -27,6 +27,8 @@ class TaskManager(QObject):
         self._registry_lock = RLock()
         self._batch_releases = {}
         self._running_batches = set()
+        self.managed_worker = None
+        self.management_required = False
         self.task_batch_executors: Dict[int, TaskBatchExecutor] = {}  # 任务动作信息，key：批次号，value：任务执行器
 
     def load_config(self, task_batches: List[Dict]) -> List[Dict]:
@@ -133,7 +135,10 @@ class TaskManager(QObject):
             return self.start_ids([batch["id"] for batch in task_batches])
         from src.frame.task_batch_executor import TaskBatchExecutor
 
-        executor = TaskBatchExecutor(self.load_config(task_batches), self.logger)
+        configs = self.load_config(task_batches)
+        for config in configs:
+            config["managed_worker"] = self.managed_worker
+        executor = TaskBatchExecutor(configs, self.logger)
         executor.one_task_batch_finished.connect(self.on_one_task_batch_finished)
         executor.finished.connect(self._on_executor_finished)
         with self._registry_lock:
@@ -153,7 +158,7 @@ class TaskManager(QObject):
             if release is not None and not release.is_released:
                 raise BusinessException(f"批次 {number} 已提交或仍占用资源")
 
-    def start_ids(self, batch_ids):
+    def start_ids(self, batch_ids, *, remote_runs=None):
         """所有界面共用入口，提交前锁定批次及快照。"""
         from src.frame.services import snapshot_service
         from src.frame.services.user_import_service import check_before_start
@@ -163,17 +168,30 @@ class TaskManager(QObject):
         from src.frame.task_batch_executor import TaskBatchExecutor
 
         configs = []
+        remote_runs = remote_runs or {}
         with self._registry_lock:
-            with self.db.task_batch_dao.get_db_connection(write=True) as conn:
+            database = getattr(next(iter(remote_runs.values()), None), "database", self.db)
+            with database.task_batch_dao.get_db_connection(write=True) as conn:
                 for batch_id in ids:
                     row = conn.execute("SELECT * FROM tb_task_batch WHERE id=?", (batch_id,)).fetchone()
                     if not row or row["execute_status"] != 0:
                         raise BusinessException("请选择尚未提交的待运行批次")
                     batch = self.db.task_batch_dao._read_batch(row)
+                    remote = remote_runs.get(batch["batch_no"])
+                    if batch["batch_no"].startswith("CRM-") and remote is None:
+                        raise BusinessException("CRM 批次由服务端调度，请勿手动重复启动")
                     self.assert_available([batch["batch_no"]])
                     snapshot = snapshot_service.read(conn, batch)
                     if snapshot is None:
                         raise BusinessException(f"批次 {batch['batch_no']} 为旧版配置，请先预览并同步")
+                    if remote:
+                        from src.frame.services.remote_execution import fingerprint
+                        from src.utils.sys_path_utils import SysPathUtils
+                        remote.component_hashes = {}
+                        if not remote.allowed() or fingerprint(snapshot, SysPathUtils.get_root_dir(),
+                                                               remote.component_hashes) != remote.snapshot_digest:
+                            raise BusinessException("CRM 模板版本或租约已变化")
+                        snapshot["task_tmpl"]["is_quit_browser_when_finished"] = True
                     if batch["user_mode"] == 1:
                         check_before_start(batch["user_info"], snapshot.get("user_range_signature"))
                     elif batch["user_mode"] == 2:
@@ -182,11 +200,19 @@ class TaskManager(QObject):
                                 not isinstance(u, dict) or not u.get("username") or not u.get("password") for u in users):
                             raise BusinessException("批次文本用户信息无效，请重新创建")
                     batch["global_config"] = snapshot["global_config"]
+                    if remote:
+                        # The in-memory user manager replaces the Excel implementation.
+                        batch["user_mode"] = 1
+                        batch["global_config"]["incognito_mode"] = True
                     configs.append({"batch_no": batch["batch_no"], "batch_info": batch,
                                     "user_range_signature": snapshot.get("user_range_signature"),
+                                    "remote_run": remote,
+                                    "managed_worker": None if remote else self.managed_worker,
                                     **{k:snapshot[k] for k in ("task_tmpl","task_nodes","task_tmpl_config")}})
                 action = conn.execute("INSERT INTO tb_action(batch_ids) VALUES (?)",
                                       (",".join(map(str, ids)),)).lastrowid
+                if database is not self.db:
+                    action = -action
                 for config in configs:
                     batch = config["batch_info"]
                     batch["action_id"] = action
@@ -210,7 +236,7 @@ class TaskManager(QObject):
                     self._batch_releases.pop(number, None)
                     self._running_batches.discard((action,number))
                 self.is_running = bool(self._running_batches)
-                with self.db.task_batch_dao.get_db_connection(write=True) as conn:
+                with database.task_batch_dao.get_db_connection(write=True) as conn:
                     conn.execute("UPDATE tb_task_batch SET execute_status=0,action_id=NULL WHERE action_id=?", (action,))
                 raise
         return True
@@ -219,6 +245,11 @@ class TaskManager(QObject):
         """由界面的后台工作线程调用，一次投递所有请求后等待实际清理结果。"""
         with self._registry_lock:
             targets = list(dict.fromkeys(batch_nos or self._batch_releases))
+            for number in targets:
+                for run in self.managed_runs(number):
+                    if not hasattr(run, "total") or run.counts()[0] < run.total:
+                        run.cancel_requested.set()
+                        run.stop()
             requests = {n: self._batch_releases[n].request() for n in targets if n in self._batch_releases}
 
         if not requests:
@@ -258,6 +289,46 @@ class TaskManager(QObject):
             raise BusinessException(str(e))
         return "重置状态成功！"
 
+    def stop_remote(self, batch_no):
+        """Request cleanup without blocking the GUI or the agent network loop."""
+        with self._registry_lock:
+            release = self._batch_releases.get(batch_no)
+            if release:
+                release.request()
+
+    def local_running(self):
+        with self._registry_lock:
+            return any(not number.startswith("CRM-") and not release.is_released
+                       for number, release in self._batch_releases.items())
+
+    def managed_runs(self, batch_no=""):
+        runs = []
+        for executor in self._executors_snapshot():
+            for config in executor.task_batches_config:
+                run = config.get("remote_run") or config.get("local_run")
+                if run and (not batch_no or run.batch_no == batch_no):
+                    runs.append(run)
+        return runs
+
+    def managed_paused(self, batch_no):
+        from src.frame.common.constants import NodeState
+        tasks = []
+        for executor in self._executors_snapshot():
+            with executor.task_scheduler._lock:
+                tasks.extend(t for t in executor.task_scheduler.tasks.values() if t.batch_no == batch_no)
+        return all(getattr(t, "managed_at_boundary", False) or (
+            t._active_node is not None and t._active_node.state == NodeState.PAUSED
+        ) for t in tasks)
+
+    def managed_resumed(self, batch_no):
+        from src.frame.common.constants import NodeState
+        tasks = []
+        for executor in self._executors_snapshot():
+            with executor.task_scheduler._lock:
+                tasks.extend(t for t in executor.task_scheduler.tasks.values() if t.batch_no == batch_no)
+        return all(not getattr(t, "managed_at_boundary", False) and (
+            t._active_node is None or t._active_node.state != NodeState.PAUSED) for t in tasks)
+
     def _on_executor_finished(self):
         executor = self.sender()
         with self._registry_lock:
@@ -285,6 +356,11 @@ class TaskManager(QObject):
         :param reason: 终止原因
         :return:
         """
+        if not task_uuid:
+            for run in self.managed_runs(batch_no):
+                run.cancel_requested.set()
+                run.stop()
+                self.stop_remote(run.batch_no)
         for executor in self._executors_snapshot():
             executor.terminate_task(batch_no, task_uuid, reason)
 
@@ -293,6 +369,10 @@ class TaskManager(QObject):
         终止所有任务
         :return:
         """
+        for run in self.managed_runs():
+            run.cancel_requested.set()
+            run.stop()
+            self.stop_remote(run.batch_no)
         for executor in self._executors_snapshot():
             executor.terminate_all()
 
@@ -307,6 +387,9 @@ class TaskManager(QObject):
         :param reason: 暂停原因
         :return:
         """
+        if not task_uuid:
+            for run in self.managed_runs(batch_no):
+                run.pause_requested.set()
         for executor in self._executors_snapshot():
             executor.pause_task(batch_no, task_uuid, reason)
 
@@ -318,5 +401,8 @@ class TaskManager(QObject):
         :param reason: 恢复原因
         :return:
         """
+        if not task_uuid:
+            for run in self.managed_runs(batch_no):
+                run.pause_requested.clear()
         for executor in self._executors_snapshot():
-            executor.pause_task(batch_no, task_uuid, reason)
+            executor.resume_task(batch_no, task_uuid, reason)

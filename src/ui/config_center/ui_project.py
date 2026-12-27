@@ -9,6 +9,7 @@ from src.frame.dao.db_manager import db
 
 
 class ProjectPage(BaseTableWidget):
+    management_columns = ("id", "name", "code", "archived", "create_time", "update_time")
     # 数据更新成功信号
     data_changed_signal = pyqtSignal(list)
     # 类属性：记录方法调用次数
@@ -22,7 +23,10 @@ class ProjectPage(BaseTableWidget):
         return [
             TableHeader('ID', 'id'),
             TableHeader('项目名称', 'name'),
+            TableHeader('项目编号', 'code'),
+            TableHeader('说明', 'description'),
             TableHeader('备注信息', 'remark'),
+            TableHeader('项目状态', 'archived'),
             TableHeader('更新时间', 'update_time'),
             TableHeader('创建时间', 'create_time')
         ]
@@ -57,7 +61,10 @@ class ProjectPage(BaseTableWidget):
 
     def get_records(self, condition: dict, page=1, page_size=0) -> Tuple[List[dict], int]:
         if page_size > 0:
-            return self.dao.get_page_data(page, page_size, condition.get("name"))
+            return self.dao.get_page_data(
+                page, page_size, condition.get("name"),
+                order=condition.get("_table_sort"), ids=condition.get("_table_ids"),
+            )
         else:
             records = self.dao.get_all()
             return records, len(records)
@@ -108,8 +115,12 @@ class ProjectPage(BaseTableWidget):
         # 批量插入数据，没开通
         pass
 
+    def get_field_mapping(self):
+        return {"archived": {0:"启用", 1:"已归档"}}
+
     def get_edit_metadata(self) -> dict:
-        return {"update_time": EditableField("update_time", "label"),
+        return {"archived": EditableField("archived", "select", [("启用",0),("已归档",1)]),
+                "update_time": EditableField("update_time", "label"),
                 "create_time": EditableField("create_time", "label")}
 
     def get_add_metadata(self) -> dict:
@@ -131,4 +142,4 @@ class ProjectPage(BaseTableWidget):
         pass
 
     def get_query_fields(self) -> List[QueryField]:
-        return [QueryField('text', '项目名称', 'name')]
+        return [QueryField('text', '项目名称或编号', 'name')]

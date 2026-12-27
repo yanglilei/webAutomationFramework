@@ -30,7 +30,7 @@ def test_priority_sources_diff_and_isolation():
               {"poll_interval": 6}, {"poll_interval": "4"}, {"poll_interval": 2}]
     for i, source in enumerate((DEFAULT, GLOBAL, TEMPLATE, NODE, BATCH)):
         result = resolver.resolve(*layers[:i])
-        assert result.values["poll_interval"] == 10 - 2*i
+        assert result.values["poll_interval"] == (3, 8, 6, 4, 2)[i]
         assert result.sources["poll_interval"] == source
         assert "token" not in result.values
     result.values["custom"]["items"].append(1)

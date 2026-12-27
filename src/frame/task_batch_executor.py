@@ -13,6 +13,7 @@ from src.frame.common.playwright_driver_manager import WebDriverManager
 from src.frame.common.qt_log_redirector import qt_logger
 from src.frame.common.user_manager import UserManager, UserInfoLocation
 from src.frame.dao.db_manager import db
+from src.frame.services import resource_pool
 from src.frame.dto.driver_config import DriverConfigFormatter, DriverConfig
 from src.frame.task import Task
 from src.frame.task_scheduler import TaskScheduler
@@ -34,7 +35,7 @@ class TaskBatchExecutor(QThread):
         self.task_batches_config: List[dict] = task_batches_config  # 任务批次配置
         self.action_id = task_batches_config[0].get("batch_info").get("action_id")  # 动作ID，每次执行唯一
         self.task_scheduler = TaskScheduler(logger)  # 任务调度器
-        self.db = db  # 数据库管理器
+        self.db = getattr(task_batches_config[0].get("remote_run"), "database", db)  # 数据库管理器
         self._unfinished_batches = set(self.batch_nos)
         self.releases = {number: BatchRelease() for number in self.batch_nos}
         self.web_driver_manager_holder: Dict[str, WebDriverManager] = {}
@@ -96,7 +97,14 @@ class TaskBatchExecutor(QThread):
                         await release.wait_for_request()
                 del self.web_driver_manager_holder[number]
         self._notify_batch_finished(number)
+        resource_pool.finish(number)
         release.finish()
+        remote = config.get("remote_run")
+        if remote:
+            remote.finish(status == 2 and bool(getattr(remote, "user_success", False)))
+        local = config.get("local_run")
+        if local:
+            local.finish(status == 2)
 
     CLOSE_TIMEOUT = 10
 
@@ -105,7 +113,15 @@ class TaskBatchExecutor(QThread):
         info = config["batch_info"]
         number = info["batch_no"]
         self.web_driver_manager_holder[number] = WebDriverManager(self.logger)
-        if info["user_mode"] in (1, 2):
+        remote = config.get("remote_run")
+        users = []
+        if remote:
+            if not remote.allowed():
+                raise asyncio.CancelledError()
+            users = remote.manager.get_users()
+            calls = [(self.execute_single_user_task, (remote.manager, users[0], config, self.logger))]
+            self.db.task_batch_dao.update_by_batch_no(number, {"total_user": 1, "execute_status": 1})
+        elif info["user_mode"] in (1, 2):
             expected = config.get("user_range_signature")
             if info["user_mode"] == 1 and expected:
                 check_before_start(info["user_info"], expected)
@@ -120,17 +136,37 @@ class TaskBatchExecutor(QThread):
             self.db.task_batch_dao.update_status(number, 1)
 
         async def run_user(func, args):
+            if remote:
+                await remote.gate()
+            account = args[1][0] if len(args) == 4 else None
+            auto_close = config["task_tmpl"].get("is_quit_browser_when_finished", True)
+            ticket = resource_pool.reserve(number, account, bool(remote))
             try:
+                while not ticket:
+                    if remote or not auto_close:
+                        raise RuntimeError("账号或浏览器容量被占用，请释放后重试")
+                    await asyncio.sleep(.3)
+                    ticket = resource_pool.reserve(number, account, False)
                 username, success = await func(*args)
             except Exception:
+                if ticket and auto_close:
+                    resource_pool.release(ticket)
                 self.db.task_batch_dao.add_one_fail_user(number)
                 raise
             if success:
                 self.db.task_batch_dao.add_one_success_user(number)
             else:
                 self.db.task_batch_dao.add_one_fail_user(number)
-            if config["task_tmpl"].get("is_quit_browser_when_finished", True):
-                await self.web_driver_manager_holder[number].remove_user_driver(number, username)
+            if remote:
+                remote.user_success = success
+            if auto_close:
+                try:
+                    await self.web_driver_manager_holder[number].remove_user_driver(number, username)
+                    resource_pool.release(ticket)
+                except Exception:
+                    if remote:
+                        remote.stop()
+                    raise
 
         scheduler = CoroutineScheduler(number)
         await scheduler.add_tasks_with_interval(

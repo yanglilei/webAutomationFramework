@@ -12,6 +12,8 @@ class JJWLogin(BaseLoginTaskNode):
     https://office.teacher.com.cn/views/loginAndRegister/login/login.html
     """
 
+    default_login_url = "https://office.teacher.com.cn/views/loginAndRegister/login/login.html"
+
     async def do_login(self) -> Tuple[bool, str]:
         return await self._login()
 

@@ -76,7 +76,99 @@ def _release_guard(conn, logger):
             BEGIN SELECT RAISE(ABORT, '请使用支持配置快照的新版程序'); END""")
 
 
-MIGRATIONS = (_protect_config, _batch_configuration, _workflow_layout, _release_guard)
+def _crm_versions(conn, logger):
+    conn.execute("""CREATE TABLE tb_crm_template_origin (
+        template_id INTEGER PRIMARY KEY REFERENCES tb_task_tmpl(id) ON DELETE CASCADE,
+        crm_key TEXT NOT NULL, revision TEXT NOT NULL, formal INTEGER NOT NULL
+    )""")
+    # Legacy editors and quick-create must not overwrite a formal workflow in place.
+    conn.execute("""CREATE TRIGGER crm_formal_basic BEFORE UPDATE OF
+        name,domain,business_type,project_id,start_mode,login_interval,is_quit_browser_when_finished,start_node_id
+        ON tb_task_tmpl WHEN EXISTS(SELECT 1 FROM tb_crm_template_origin WHERE template_id=OLD.id AND formal=1)
+        BEGIN SELECT RAISE(ABORT,'请通过任务模板管理编辑正式模板的独立副本'); END""")
+    for table in ("tb_task_tmpl_config", "tb_task_tmpl_node_mapping", "tb_workflow_layout"):
+        for action in ("INSERT", "UPDATE", "DELETE"):
+            ref = "NEW" if action == "INSERT" else "OLD"
+            conn.execute(f"""CREATE TRIGGER crm_guard_{table}_{action} BEFORE {action} ON {table}
+                WHEN EXISTS(SELECT 1 FROM tb_crm_template_origin o JOIN tb_task_tmpl t ON t.id=o.template_id
+                    WHERE o.template_id={ref}.task_tmpl_id AND o.formal=1)
+                BEGIN SELECT RAISE(ABORT,'请先编辑独立副本'); END""")
+    conn.execute("""CREATE TRIGGER crm_formal_node BEFORE UPDATE ON tb_node
+        WHEN EXISTS(SELECT 1 FROM tb_task_tmpl_node_mapping m JOIN tb_crm_template_origin o
+        ON m.task_tmpl_id=o.template_id WHERE m.node_id=OLD.id AND o.formal=1)
+        BEGIN SELECT RAISE(ABORT,'正式版正在使用此节点，请修改副本节点'); END""")
+
+
+def _crm_installations(conn, logger):
+    conn.execute("""CREATE TABLE tb_crm_installations (
+        nonce TEXT PRIMARY KEY, issuer TEXT NOT NULL, delivery_id INTEGER NOT NULL,
+        template_id INTEGER UNIQUE REFERENCES tb_task_tmpl(id) ON DELETE SET NULL,
+        fingerprint TEXT NOT NULL, spec TEXT NOT NULL, dependencies TEXT NOT NULL,
+        state TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE INDEX ix_crm_installed ON tb_crm_installations(issuer,state)""")
+    conn.execute("""CREATE TRIGGER crm_removed_version BEFORE UPDATE OF status ON tb_task_tmpl
+        WHEN NEW.status=1 AND EXISTS(SELECT 1 FROM tb_crm_installations WHERE
+        template_id=OLD.id AND state='removed')
+        BEGIN SELECT RAISE(ABORT,'此版本已卸载，请联系管理员重新下发'); END""")
+
+
+def _component_versions(conn, logger):
+    conn.execute("""CREATE TABLE tb_component_version (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL COLLATE NOCASE,
+        version TEXT NOT NULL, component_path TEXT NOT NULL UNIQUE, development_path TEXT,
+        definition TEXT NOT NULL, digest TEXT NOT NULL, pins TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(code,version))""")
+    conn.execute("ALTER TABLE tb_node ADD COLUMN received_definition TEXT")
+    conn.execute("CREATE INDEX idx_node_component_path ON tb_node(component_path)")
+
+
+def _project_metadata(conn, logger):
+    conn.execute("ALTER TABLE tb_project ADD COLUMN code TEXT COLLATE NOCASE")
+    conn.execute("ALTER TABLE tb_project ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+    conn.execute("ALTER TABLE tb_project ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1))")
+    conn.execute("CREATE UNIQUE INDEX uq_project_code ON tb_project(code)")
+    for action, condition in (("INSERT", ""), ("UPDATE OF project_id", "OLD.project_id <> NEW.project_id AND ")):
+        conn.execute(f"""CREATE TRIGGER guard_archived_project_{action.split()[0]}
+            BEFORE {action} ON tb_task_tmpl WHEN {condition}
+            EXISTS(SELECT 1 FROM tb_project WHERE id=NEW.project_id AND archived=1)
+            BEGIN SELECT RAISE(ABORT,'项目已归档，请先启用项目'); END""")
+
+
+def _node_versions(conn, logger):
+    # The original node keeps its primary key and code. Each successor gets a fresh
+    # execution ID so existing workflow links and batch snapshots stay unchanged.
+    conn.execute("ALTER TABLE tb_node ADD COLUMN series_code TEXT")
+    conn.execute("ALTER TABLE tb_node ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+    conn.execute("CREATE UNIQUE INDEX uq_node_revision ON tb_node(COALESCE(series_code,code),revision)")
+
+
+def _node_fields(conn, logger):
+    if "node_fields" not in {row[1] for row in conn.execute("PRAGMA table_info(tb_node)")}:
+        conn.execute("ALTER TABLE tb_node ADD COLUMN node_fields TEXT NOT NULL DEFAULT '[]'")
+
+
+def _component_details(conn, logger):
+    conn.execute("""CREATE TABLE tb_component (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '')""")
+    conn.execute("""INSERT INTO tb_component(code,name,description)
+        SELECT code,name,json_extract(definition,'$.description') FROM tb_component_version
+        WHERE id IN (SELECT MAX(id) FROM tb_component_version GROUP BY code)""")
+
+
+def _local_template_status(conn, logger):
+    # Status 2 still marks withdrawn CRM installations with retained task history.
+    conn.execute("""UPDATE tb_task_tmpl AS t SET status=0 WHERE t.status=2
+        AND NOT EXISTS (SELECT 1 FROM tb_crm_installations i WHERE i.template_id=t.id)
+        AND NOT EXISTS (SELECT 1 FROM tb_crm_template_origin o WHERE o.template_id=t.id AND o.formal=1)""")
+
+
+MIGRATIONS = (
+    _protect_config, _batch_configuration, _workflow_layout, _release_guard, _crm_versions,
+    _crm_installations, _component_versions, _project_metadata, _node_versions, _component_details,
+    _local_template_status, _node_fields,
+)
 
 
 def migrate(conn, schema, logger):

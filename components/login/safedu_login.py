@@ -12,6 +12,8 @@ class SFEDULogin(BaseLoginTaskNode):
     https://www.safedu.org.cn/login
     """
 
+    default_login_url = "https://www.safedu.org.cn/login"
+
     async def do_login(self) -> Tuple[bool, str]:
         # 切换tab
         login_tab = await self.get_elem_with_wait_by_xpath(10, "//div[@class='text_font_active']")

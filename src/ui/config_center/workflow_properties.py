@@ -108,7 +108,7 @@ class WorkflowProperties(QWidget):
             title.setWordWrap(True)
             title.setStyleSheet("font-size:16px;font-weight:600;color:#21364f")
             layout.addWidget(title)
-            meta=QLabel(f"{TYPE_NAMES.get(native_row.get('type'),native_row.get('type','未知'))} · {native_row.get('code','')}")
+            meta=QLabel(f"{TYPE_NAMES.get(native_row.get('type'),native_row.get('type','未知'))} · {native_row.get('series_code') or native_row.get('code','')}")
             meta.setTextFormat(Qt.PlainText)
             meta.setStyleSheet("color:#65768a")
             layout.addWidget(meta)
@@ -168,7 +168,10 @@ class WorkflowProperties(QWidget):
             self.relogin.toggled.connect(self.changed)
             # 继承已登记参数时使用统一解析器，旧坏值仍可从高级原文修复。
             try:
-                resolver=ConfigResolver()
+                from src.frame.services.component_library import form_registry, editable
+                spec=json.loads(native_row.get("component_definition") or "null")
+                registry=form_registry(spec)
+                resolver=ConfigResolver(registry)
                 inherited=resolver.resolve(session.global_values,session.template_params,template_fields=session.template,node_defaults=native)
                 resolved=resolver.resolve(session.global_values,session.template_params,bound,template_fields=session.template,node_defaults=native)
             except BusinessException:
@@ -177,7 +180,10 @@ class WorkflowProperties(QWidget):
             scope=scope|{"is_support_hot_reload"}|set(native)|set(bound)
             group=QGroupBox("任务参数")
             group_layout=QVBoxLayout(group)
-            for field in REGISTRY.fields(NODE):
+            scope.update(f["key"] for f in (spec or {}).get("fields", []))
+            for field in registry.fields(NODE):
+                if not editable(spec, field.key, "template"):
+                    continue
                 key=field.key
                 if key not in scope or key in ("is_support_relogin","relogin_node_id"):continue
                 base=inherited.values[key] if inherited else native.get(key,field.default)

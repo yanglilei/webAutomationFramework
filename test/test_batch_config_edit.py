@@ -10,7 +10,7 @@ from src.frame.services import snapshot_service, user_import_service
 from src.frame.services.batch_service import BatchService
 
 
-def test_main_window_loads_config_tabs_and_running_center_on_demand(batch_model, monkeypatch):
+def test_main_window_loads_config_tabs_and_running_center_on_demand(batch_model, monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from PyQt5.QtWidgets import QApplication
@@ -21,6 +21,8 @@ def test_main_window_loads_config_tabs_and_running_center_on_demand(batch_model,
     from src.ui.running_center.ui_task_batch import UITaskBatch
     from src.ui.ui_main_window import MainWindow
 
+    from src.utils.sys_path_utils import SysPathUtils
+    monkeypatch.setattr(SysPathUtils, "get_data_file_dir", classmethod(lambda cls: str(tmp_path)))
     app = QApplication.instance() or QApplication([])
     if not isinstance(app, QApplication):
         pytest.skip("需要 QApplication")
@@ -33,6 +35,7 @@ def test_main_window_loads_config_tabs_and_running_center_on_demand(batch_model,
         try:
             config = window.config_center_page.findChild(ConfigCenterWidget)
             assert config.tab_widget.currentWidget() is config.tab_quick_create
+            assert config.tab_widget.tabText(1) == "本地模板"
             assert all(config.tab_widget.widget(index).layout() is None for index in range(1, 5))
             assert window.running_center_page is None
 

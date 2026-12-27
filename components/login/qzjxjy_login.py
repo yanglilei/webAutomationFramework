@@ -26,6 +26,8 @@ class QZJXJYLogin(BaseLoginTaskNode):
         self.slider_img_path: str = str(slider_img_dir.joinpath(self.username + "_2.png"))
         self.background_img_path: str = str(slider_img_dir.joinpath(self.username + "_1.png"))
 
+    default_login_url = "https://www.qzjxjy.com/"
+
     async def do_login(self) -> Tuple[bool, str]:
         ret = await self._start_login()
         # 2. 新增：捕获并筛选网络请求（核心差异）

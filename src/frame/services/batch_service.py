@@ -11,6 +11,7 @@ from src.frame.config.config_validator import convert, encode
 from src.frame.dao.db_manager import db
 from src.frame.dao.task_tmpl_config_dao import TaskTmplConfigDAO
 from src.frame.services import snapshot_service as snapshots
+from src.frame.services.template_service import require_local
 from src.frame.services.user_import_service import account_digest, review_excel
 
 
@@ -59,9 +60,14 @@ def write_defaults(conn, template_id, updates, node_updates, scope):
 
 
 def create(conn, template_id, user_mode, user_info, *, overrides=None, node_overrides=None, scope="batch",
-           priority=5, run_mode=None, batch_no=None, total_user=0):
+           priority=5, run_mode=None, batch_no=None, total_user=0, remote=False):
+    if not remote:
+        require_local(conn, template_id)
     overrides, node_overrides = overrides or {}, node_overrides or {}
     # 先生成并校验完整快照，再在同一事务中保存默认值及批次。
+    if scope == TEMPLATE and node_overrides:
+        write_defaults(conn, template_id, {}, {k:snapshots.clean(v) for k,v in node_overrides.items()}, scope)
+        node_overrides = {}
     snapshot = snapshots.capture(conn, template_id, overrides, node_overrides)
     total_user = validate_users(snapshot, user_mode, user_info, total_user)
     write_defaults(conn, template_id, snapshot["overrides"], snapshot["node_overrides"], scope)
@@ -162,6 +168,8 @@ class BatchService:
             if (current.legacy != draft.legacy or current.snapshot != draft.snapshot or
                     any(batch[key] != draft.batch[key] for key in fields)):
                 raise BusinessException("任务配置已变化，请重新打开配置页")
+            if duplicate:
+                require_local(conn, batch["task_tmpl_id"])
             if duplicate and not conn.execute(
                     "SELECT 1 FROM tb_task_tmpl WHERE id=? AND status=1", (batch["task_tmpl_id"],)
             ).fetchone():

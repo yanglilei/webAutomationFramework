@@ -142,13 +142,21 @@ class WorkflowService:
             conn.execute("BEGIN")
             return self._load(conn,template_id)
 
+    @staticmethod
+    def _catalog(conn):
+        return {r["id"]:dict(r) for r in conn.execute("""SELECT n.*,
+            n.revision < MAX(n.revision) OVER (PARTITION BY COALESCE(n.series_code,n.code)) AS historical,
+            COALESCE(v.definition,n.received_definition) AS component_definition
+            FROM tb_node n LEFT JOIN tb_component_version v ON n.component_path=v.component_path
+            ORDER BY n.type,n.name,n.id""")}
+
     def _load(self,conn,template_id):
         row=conn.execute("SELECT * FROM tb_task_tmpl WHERE id=?",(template_id,)).fetchone()
         if not row:
             raise BusinessException("模板不存在，请刷新")
         template=dict(row)
         rows=mapping_rows(conn,template_id)
-        catalog={r["id"]:dict(r) for r in conn.execute("SELECT * FROM tb_node ORDER BY type,name,id")}
+        catalog=self._catalog(conn)
         raw_layout=self._layout(conn,template_id)
         globals_now={r["key"]:r["value"] for r in conn.execute("SELECT key,value FROM tb_data_dict") if not is_system_key(r["key"])}
         notices=[]
@@ -194,6 +202,12 @@ class WorkflowService:
                 if row["node_id"]!=node_id:raise BusinessException("节点标识不一致")
                 self._position(state.positions[node_id])
                 params=state.effective(node_id,catalog)
+                if catalog[node_id].get("component_definition") or catalog[node_id].get("node_fields"):
+                    from src.frame.services.template_package import check_component, node_definition
+                    spec = node_definition(json.loads(catalog[node_id].get("component_definition") or "null"),
+                                           catalog[node_id].get("node_fields"), catalog[node_id]["type"])
+                    check_component(spec, catalog[node_id]["type"],
+                                    config_object(catalog[node_id]["node_params"],"节点默认参数"), state.bound(node_id))
                 for key,value in params.items():
                     field=REGISTRY.get(key)
                     if field and NODE in field.scopes:
@@ -238,7 +252,7 @@ class WorkflowService:
                     or mapping_rows(conn,template_id)!=session.original_rows
                     or self._layout(conn,template_id)!=session.raw_layout):
                 raise BusinessException("流程已在其他窗口修改，请保留草稿并重新打开模板核对")
-            current_catalog={r["id"]:dict(r) for r in conn.execute("SELECT * FROM tb_node")}
+            current_catalog=self._catalog(conn)
             for node_id in state.nodes:
                 if current_catalog.get(node_id)!=session.catalog.get(node_id):
                     raise BusinessException("节点库定义已改变，请核对后重新打开模板")
@@ -251,6 +265,8 @@ class WorkflowService:
                 pre,next_id=node_ref(row["pre_node_id"]),node_ref(row["next_node_id"])
                 previous=original.get(node_id)
                 if previous is None:
+                    if current_catalog[node_id]["historical"] or not current_catalog[node_id]["status"]:
+                        raise BusinessException("请选用最新的启用节点")
                     conn.execute("""INSERT INTO tb_task_tmpl_node_mapping(task_tmpl_id,node_id,pre_node_id,next_node_id,node_params)
                         VALUES(?,?,?,?,?)""",(template_id,node_id,pre,next_id,json.dumps(params,ensure_ascii=False)))
                 else:

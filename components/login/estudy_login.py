@@ -67,6 +67,8 @@ class SMTEDULogin(BaseLoginTaskNode):
         self.slider_img_path: str = str(slider_img_dir.joinpath(self.username + "_2.png"))
         self.background_img_path: str = str(slider_img_dir.joinpath(self.username + "_1.png"))
 
+    default_login_url = "https://estudy.enaea.edu.cn/login"
+
     async def do_login(self) -> Tuple[bool, str]:
         self.headers = {}
         self.all_projects = {}

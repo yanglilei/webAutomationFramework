@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 
 from src.frame.common.exceptions import BusinessException
+from src.frame.services import template_package as wire
 from src.frame.config.config_definition import NODE
 from src.frame.config.config_registry import REGISTRY, is_system_key
 from src.frame.config.config_resolver import ConfigResolver
@@ -81,6 +82,19 @@ def with_overrides(snapshot, overrides, node_overrides):
         key = str(node["node_id"])
         local = node_overrides.get(key, {})
         base = result["base_nodes"][key]
+        if node.get("component_definition") or node.get("node_fields"):
+            spec = json.loads(node.get("component_definition") or "null")
+            spec = wire.node_definition(spec, node.get("node_fields"), node["type"])
+            fields = {f["key"] for f in (spec or {}).get("fields", [])}
+            common = {k: v for k,v in overrides.items() if k in fields}
+            shared = {k:v for k,v in result["base_template"].items() if k in fields}
+            try:
+                wire.check_component(spec, node["type"], base["native"], shared)
+                wire.check_component(spec, node["type"], base["native"], base["binding"], common)
+                wire.check_component(spec, node["type"], base["native"], base["binding"], local)
+            except ValueError as exc:
+                raise BusinessException(f"节点 {key} · {exc}") from exc
+            local = {**common, **local}
         node_resolved = resolve_parameters(result, overrides, key, local)
         node_sources[key] = node_resolved.sources
         node["node_params"] = {**base["native"], **base["binding"], **local,
@@ -107,6 +121,10 @@ def validate(snapshot, template_id):
             if node["task_tmpl_id"] != template_id or not node["component_path"] or not node["type"]:
                 raise ValueError("节点定义无效")
             params = config_object(node["node_params"], "节点参数")
+            if node.get("component_definition") or node.get("node_fields"):
+                spec = json.loads(node.get("component_definition") or "null")
+                spec = wire.node_definition(spec, node.get("node_fields"), node["type"])
+                wire.check_component(spec, node["type"], params)
             for key,value in params.items():
                 field = REGISTRY.get(key)
                 if field and NODE in field.scopes:

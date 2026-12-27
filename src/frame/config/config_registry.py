@@ -85,7 +85,7 @@ REGISTRY = ConfigRegistry((
     F("hook_port", "调试端口", "浏览器设置", "integer", None, optional=True, minimum=1, maximum=65535),
     F("is_quit_browser_when_finished", "结束后关闭浏览器", "任务运行", "switch", False,
       TEMPLATE_SCOPES, common=True),
-    F("poll_interval", "轮询间隔", "任务运行", "integer", 10, ALL_SCOPES, unit="秒", minimum=1,
+    F("poll_interval", "轮询间隔", "任务运行", "integer", 3, ALL_SCOPES, unit="秒", minimum=1,
       description="监控节点检查学习进度的时间间隔。"),
     F("max_poll_times", "最大轮询次数", "任务运行", "integer", -1, ALL_SCOPES, minimum=-1,
       description="填写 -1 表示不限制次数。"),

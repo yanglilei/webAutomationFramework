@@ -64,8 +64,9 @@ class BaseDB:
         try:
             if self.before_connect is not None:
                 self.before_connect()
-            Path(DB_FILE_PATH).parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(DB_FILE_PATH, **SQLITE_CONNECT_ARGS)
+            path = getattr(self, "database_path", DB_FILE_PATH)
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(path, **SQLITE_CONNECT_ARGS)
             # 新版批次写入协议。旧程序的连接没有此函数，不能误执行快照批次。
             conn.create_function("monster_snapshot_writer", 0, lambda: 1)
             conn.execute("PRAGMA foreign_keys = ON")

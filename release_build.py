@@ -21,7 +21,7 @@ RELOGIN_FIXTURE = Path("components/monitor_course/study_enaea_monitor_course.py"
 RESOURCE_FILES=("public_key.pem","common.onnx","common_det.onnx","common_old.onnx")
 HIDDEN=("comtypes.stream","dateutil","faker","greenlet","jinja2","jwt","markupsafe","openpyxl","pandas",
         "playwright","pyautogui","psutil","PIL","pydantic_core","PyQt5","pyperclip",
-        "pywin32_system32","pytz","sqlite3","tenacity","dataclass_wizard")
+        "pywin32_system32","win32crypt","pytz","sqlite3","tenacity","dataclass_wizard")
 CONDA_DLLS=("libexpat.dll","ffi.dll","sqlite3.dll","libjpeg.dll","libwebpmux.dll",
             "libwebp.dll","libwebpdemux.dll","avif.dll","tk86t.dll","tcl86t.dll")
 
@@ -88,6 +88,12 @@ def verify_archive(exe, bundle):
     pyz = archive.open_embedded_archive(next(name for name in archive.toc if name.endswith('.pyz')))
     entries = {name.replace('\\', '/').casefold() for name in archive.toc}
     python_modules = {name.casefold() for name in pyz.toc}
+    required = {'src.ui.ui_crm_connection'} | {
+        'src.frame.services.' + name for name in
+        ('crm_agent', 'crm_delivery', 'crm_review', 'crm_inventory', 'template_transfer', 'crm_components', 'resource_pool')}
+    missing = required - python_modules
+    if missing:
+        raise RuntimeError(f'归档缺少 CRM 模块 {sorted(missing)}')
     if bundle == 'onedir':
         entries.update(path.relative_to(exe.parent / '_internal').as_posix().casefold()
                        for path in (exe.parent / '_internal').rglob('*') if path.is_file())

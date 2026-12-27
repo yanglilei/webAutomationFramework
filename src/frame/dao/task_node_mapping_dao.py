@@ -1,6 +1,8 @@
 from typing import Dict, List, Any
 
 from src.frame.common.exceptions import BusinessException
+from src.frame.services import template_package as wire
+import json
 from src.frame.dao.base_db import BaseDB, config_object
 from src.frame.config.config_registry import REGISTRY
 from src.frame.config.config_validator import convert
@@ -25,11 +27,17 @@ def validate_start(conn, template_id, start):
 
 def mapping_rows(conn, template_id):
     """编辑器需要原始字符串，历史无效 JSON 也必须能打开修复。"""
-    rows = conn.execute("""
+    current = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tb_component_version'").fetchone()
+    fields = ("COALESCE(v.definition,n.received_definition) AS component_definition, v.digest AS archive_digest, v.pins AS archive_pins"
+              if current else "NULL AS component_definition, NULL AS archive_digest, NULL AS archive_pins")
+    join = "LEFT JOIN tb_component_version v ON v.component_path=n.component_path" if current else ""
+    rows = conn.execute(f"""
         SELECT m.id, m.task_tmpl_id, m.node_id, m.pre_node_id, m.next_node_id,
-               m.node_params AS bind_node_params, n.node_params AS native_node_params,
-               n.code, n.name, n.component_path, n.type, n.description, n.status
+               m.node_params AS bind_node_params, n.node_params AS native_node_params, n.node_fields,
+               n.code, n.name, n.component_path, n.type, n.description, n.status,
+               {fields}
         FROM tb_task_tmpl_node_mapping m LEFT JOIN tb_node n ON m.node_id=n.id
+        {join}
         WHERE m.task_tmpl_id=? ORDER BY m.id
     """, (template_id,)).fetchall()
     return [dict(row) for row in rows]
@@ -54,6 +62,18 @@ def validate_links(conn, template_id, *, edited=None):
             raise BusinessException(f"模板 {template_id} 引用了不存在的节点 {node}")
         row["native_node_params"] = config_object(row["native_node_params"], f"节点 {node} 原始参数")
         row["bind_node_params"] = config_object(row["bind_node_params"], f"模板 {template_id} 节点 {node} 任务参数")
+        if row["component_definition"] or row["node_fields"] != "[]":
+            try:
+                spec = wire.node_definition(json.loads(row["component_definition"] or "null"),
+                                            row["node_fields"], row["type"])
+                wire.check_component(spec, row["type"], row["native_node_params"], row["bind_node_params"])
+            except ValueError as exc:
+                raise BusinessException(f"节点 {node} · {exc}") from exc
+            component_defaults = wire.component_defaults(spec)
+            native = row["native_node_params"]
+            if "login_url" in component_defaults and not (native.get("login_url") or "").strip():
+                native.pop("login_url", None)
+            row["native_node_params"] = {**component_defaults, **native}
         params = row["node_params"] = {**row["native_node_params"], **row["bind_node_params"]}
         refs = [("上一步", row["pre_node_id"]), ("下一步", row["next_node_id"])]
         if convert(REGISTRY.get("is_support_relogin"), params.get("is_support_relogin", False)):
@@ -139,6 +159,11 @@ CREATE INDEX IF NOT EXISTS idx_tb_task_tmpl_node_mapping_node_id ON tb_task_tmpl
                 if row:
                     record_id = row[0]
                 else:
+                    if conn.execute("SELECT 1 FROM pragma_table_info('tb_node') WHERE name='revision'").fetchone():
+                        if not conn.execute("""SELECT 1 FROM tb_node n WHERE id=? AND status=1
+                            AND revision=(SELECT MAX(r.revision) FROM tb_node r
+                            WHERE COALESCE(r.series_code,r.code)=COALESCE(n.series_code,n.code))""", (node,)).fetchone():
+                            raise BusinessException("请选用最新的启用节点")
                     record_id = conn.execute("""INSERT INTO tb_task_tmpl_node_mapping
                         (task_tmpl_id,node_id) VALUES (?,?)""", (task_tmpl_id, node)).lastrowid
                 self._patch(conn, record_id, info)

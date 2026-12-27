@@ -228,7 +228,7 @@ class QuickCreatePage(QWidget):
         self.summary_values = {}
         fields = QFormLayout()
         fields.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-        for key, label in (("template", "任务模板"), ("users", "用户来源"),
+        for key, label in (("template", "本地模板"), ("users", "用户来源"),
                            ("options", "运行设置"), ("priority", "优先级"), ("scope", "保存范围")):
             value = QLabel("—")
             value.setTextFormat(Qt.PlainText)
@@ -263,10 +263,10 @@ class QuickCreatePage(QWidget):
         return card, layout
 
     def _template_card(self):
-        card, layout = self._card("任务模板")
+        card, layout = self._card("本地模板")
         row = QHBoxLayout()
         self.templates = TemplateComboBox()
-        self.templates.setAccessibleName("选择任务模板")
+        self.templates.setAccessibleName("选择本地模板")
         self.templates.setPlaceholderText("选择或搜索模板")
         self.templates.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.templates.setMinimumContentsLength(8)
@@ -274,7 +274,7 @@ class QuickCreatePage(QWidget):
         self.star = QPushButton("☆ 收藏")
         self.star.clicked.connect(self.toggle_favorite)
         refresh = QPushButton("刷新")
-        refresh.setAccessibleName("刷新任务模板")
+        refresh.setAccessibleName("刷新本地模板")
         refresh.clicked.connect(self.refresh_templates)
         row.addWidget(self.templates, 1)
         row.addWidget(self.star)
@@ -543,7 +543,8 @@ class QuickCreatePage(QWidget):
         previous = self.template_id
         with db.get_db_connection() as conn:
             conn.execute("BEGIN")
-            rows = [dict(r) for r in conn.execute("SELECT id,name FROM tb_task_tmpl WHERE status=1")]
+            from src.frame.services.template_service import enabled_local
+            rows = [dict(r) for r in enabled_local(conn)]
             prefs = dict(conn.execute("SELECT key,value FROM tb_user_preference"))
         rows.sort(key=lambda r:r["name"])
         rows.sort(key=lambda r:prefs.get(f"recent:{r['id']}",""),reverse=True)
@@ -560,7 +561,7 @@ class QuickCreatePage(QWidget):
         self.templates_loaded = True
         self.template_changed()
         if previous is not None and self.template_id is None:
-            self._show_status("原任务模板已停用或移除，请重新选择。", "warning")
+            self._show_status("所选本地模板已停用或移除，请重新选择。", "warning")
 
     def toggle_favorite(self):
         template_id = self.templates.currentData()
@@ -579,7 +580,7 @@ class QuickCreatePage(QWidget):
         if previous != current:
             if previous is not None and current is not None and (self.overrides or self.node_overrides):
                 answer = QMessageBox.question(
-                    self, "切换任务模板",
+                    self, "切换本地模板",
                     "切换模板会清除本次调整的运行参数和节点参数，已导入的用户名单会保留。继续切换？",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
                 )
@@ -742,11 +743,16 @@ class QuickCreatePage(QWidget):
             initial = self.node_overrides.get(str(node_id),{})
             resolved = self.config.preview(self.template_id,node_id,{**self.overrides,**initial})
             node_type = rows[names.index(selected)]["type"]
+            from src.frame.services.component_library import editable, extend_preview
+            spec = json.loads(rows[names.index(selected)].get("component_definition") or "null")
+            extend_preview(resolved, spec)
             applicable = set(node_type_parameters(node_type))
+            applicable.update(f["key"] for f in (spec or {}).get("fields", []))
             applicable.update(("is_support_hot_reload","is_support_relogin","relogin_node_id"))
             keys = [f.key for f in resolved.registry.fields(BATCH) if NODE in f.scopes and
                     (f.key in initial or f.key in json.loads(rows[names.index(selected)]["bind_node_params"] or "{}")
                      or f.key in json.loads(rows[names.index(selected)]["native_node_params"] or "{}") or f.key in applicable)]
+            keys = [k for k in keys if editable(spec, k, self.scope.currentData())]
             changes = self._edit(resolved,keys,initial)
             if changes is not None:
                 if changes:
@@ -942,7 +948,7 @@ class QuickCreatePage(QWidget):
 
     def _show_review_status(self):
         if self.template_id is None:
-            self._show_status("请选择任务模板。")
+            self._show_status("请选择本地模板。")
         elif self.resolved is None:
             self._show_status("无法读取运行设置，请确认模板配置后重试。", "error")
         elif self.mode.currentData() == 0:

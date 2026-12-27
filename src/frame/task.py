@@ -47,6 +47,7 @@ class Task:
         self.pause_requested = False
         self.previous_node = None
         self.previous_output = None
+        self._crm_checked = {}
         self.init_nodes()  # 初始化节点
 
     def init_nodes(self):
@@ -108,7 +109,7 @@ class Task:
             # 注册节点实例
             self.register_node(node_instance)
             # 注册热加载节点
-            if (node_cfg.get("node_params", {}).get("is_support_hot_reload")
+            if (not node_cfg.get("archive_digest") and node_cfg.get("node_params", {}).get("is_support_hot_reload")
                     and isinstance(node_instance, BasePYNode)):
                 self.support_hot_reload_nodes.append(node_instance.node_id)
 
@@ -125,6 +126,8 @@ class Task:
         # if node_id in self.nodes:
         #     raise ValueError(f"节点ID {node_id} 已存在，无法重复注册")
         self.nodes[node_id] = node
+        if getattr(node, "_crm_release", None):
+            self._crm_checked[node_id] = node._crm_release["id"]
         node.bind_task(self)
 
     def create_node_instance(self, node_cfg: Dict[str, Any], component_cls=None, version=None) -> BaseNode:
@@ -143,12 +146,25 @@ class Task:
         # python组件中也可支持调用JS组件，但JS组件无法调用Python组件。
         if component_ext == ".py":
             # 加载Python组件（支持热更新）
+            remote = self.task_config.get("remote_run")
+            if not remote and node_cfg.get("archive_digest"):
+                import json
+                from src.frame.services.component_library import verify_archive
+                verify_archive(component_path, json.loads(node_cfg["archive_pins"]))
+                version = self.component_manager.reviewed_version(
+                    component_path, BasePYNode, node_cfg["archive_digest"])
+            if remote and version is None:
+                version = self.component_manager.reviewed_version(
+                    component_path, BasePYNode, remote.component_hashes[node_cfg["node_id"]])
             if version is None and component_cls is None:
                 version = self.component_manager.load_version(
                     component_path, BasePYNode, str(Path(SysPathUtils.get_root_dir(), "components_deps"))
                 )
             if version is not None:
                 component_cls = version.node_class
+            remote = self.task_config.get("remote_run")
+            if remote and (version is None or version.digest != remote.component_hashes.get(node_cfg["node_id"])):
+                raise RuntimeError("CRM 审核的组件版本与实际加载版本不符")
             # 创建python节点实例
             node_instance = component_cls(
                 driver=self.driver,
@@ -193,7 +209,7 @@ class Task:
                 loop.call_soon_threadsafe(self.hot_reload, path, version)
 
         try:
-            for path in paths:
+            for path in (() if self.task_config.get("remote_run") else paths):
                 identifier = (self.task_uuid, path)
                 manager.watch_node_file(identifier, path, notify)
                 subscriptions.append(identifier)
@@ -240,6 +256,17 @@ class Task:
             task_relogin_count = 0
             # 核心调度逻辑：按next_node_id循环执行
             while self.current_node_id and not self._stop_requested:
+                managed = self.task_config.get("remote_run") or self.task_config.get("local_run")
+                if managed:
+                    self.managed_at_boundary = managed.pause_requested.is_set()
+                    try:
+                        await managed.gate()
+                    finally:
+                        self.managed_at_boundary = False
+                allowed = getattr(getattr(self, "user_manager", None), "execution_allowed", None)
+                if allowed is not None and not allowed():
+                    is_success = False
+                    break
                 # 1.获取当前节点（load_config方法中实例化了所有节点）
                 current_node = self.nodes.get(self.current_node_id)
                 if not current_node:
@@ -253,6 +280,15 @@ class Task:
                     current_node = replacement
                 self._active_node = current_node
 
+                remote = self.task_config.get("remote_run")
+                if remote:
+                    remote.node_progress = f"{current_node.node_name} · {current_node._component_version.digest[:10]}"
+                    release = getattr(current_node, "_crm_release", None)
+                    if release:
+                        remote.components.results.put(dict(id=release["id"], nonce=release["nonce"],
+                            state="switched", attempt=remote.assignment["attempt_id"],
+                            node=current_node.node_id, previous=release["previous"]))
+                        current_node._crm_release = None
                 node_name = current_node.node_name
                 node_params = current_node.node_config.get("node_params", {})
 
@@ -350,6 +386,8 @@ class Task:
             # else:
             #     self.logger.info(f"任务执行完毕，不关闭当前用户的浏览器，请用户手动关闭！")
             self.logger.info(f"===== 任务【{task_name}】执行完成，状态：{'成功' if is_success else '失败'} =====")
+        if self.task_config.get("local_run") or getattr(self.user_manager, "execution_allowed", None) is not None:
+            return is_success and not self._stop_requested
         return is_success
 
     def hot_reload(self, component_path: str, version=None):
@@ -389,6 +427,32 @@ class Task:
                     wake()
 
     def _build_pending_node(self, old_node):
+        remote = self.task_config.get("remote_run")
+        if remote:
+            cache = getattr(remote, "components", None)
+            if not cache or self._stop_requested or self.pause_requested:
+                return None
+            pk = old_node.node_id
+            if not hasattr(remote, "original_hashes"):
+                remote.original_hashes = dict(remote.component_hashes)
+            item = cache.select(remote.assignment, remote.original_hashes[pk])
+            if not item or self._crm_checked.get(pk) == item["id"]:
+                return None
+            previous = remote.component_hashes[pk]
+            try:
+                version = self.component_manager.reviewed_version(item["path"], BasePYNode, item["digest"])
+                if version.node_class.__bases__ != type(old_node).__bases__:
+                    raise ValueError("组件基类不兼容")
+                remote.component_hashes[pk] = version.digest
+                node = self.create_node_instance(dict(old_node.node_config), version=version)
+                node._crm_release = dict(item, previous=previous)
+                return node
+            except Exception:
+                remote.component_hashes[pk] = previous
+                self._crm_checked[pk] = item["id"]
+                cache.results.put(dict(id=item["id"], nonce=item["nonce"], state="failed", node=pk, previous=previous,
+                                       attempt=remote.assignment["attempt_id"]))
+                return None
         version = self._pending_versions.pop(old_node.node_id, None)
         if version is None or version.generation <= old_node._component_version.generation:
             return None

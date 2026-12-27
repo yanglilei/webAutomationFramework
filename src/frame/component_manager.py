@@ -85,9 +85,11 @@ class GeneralComponentManager:
             raise OSError(f"组件文件正在修改：{path}")
         return source
 
-    def _load_version(self, path, base_cls, dependency_install_dir=None):
+    def _load_version(self, path, base_cls, dependency_install_dir=None, expected=None):
         source = self._read_source(path)
         digest = hashlib.sha256(source).hexdigest()
+        if expected and digest != expected:
+            raise ValueError("CRM 组件内容校验失败")
         key = (path, base_cls)
         current = self.component_map.get(key)
         if current is not None and current.digest == digest:
@@ -124,6 +126,10 @@ class GeneralComponentManager:
         weakref.finalize(version, _release_module, module_name, module)
         self.component_map[key] = version
         return version
+
+    def reviewed_version(self, path, base_cls, expected):
+        with self._lock:
+            return self._load_version(normalize_component_path(path), base_cls, expected=expected)
 
     def load_version(self, component_path, base_cls, dependency_install_dir):
         path = normalize_component_path(component_path)

@@ -1,5 +1,5 @@
 from abc import abstractmethod
-from typing import Tuple, Dict, Any
+from typing import Tuple, Dict, Any, Optional
 
 from src.frame.base.base_task_node import BasePYNode
 from src.frame.common.constants import NodeState
@@ -18,7 +18,7 @@ class BaseLoginTaskNode(BasePYNode):
         super().__init__(driver, user_manager, global_config, task_config, node_config, user_config, logger)
 
         # 登录url
-        self.login_url = self.node_config.get("node_params", {}).get("login_url")
+        self.login_url = (self.node_config.get("node_params", {}).get("login_url") or "").strip() or self.get_default_login_url()
         # 是否自动填充密码，true-如果是身份证作为账号，则取用户名后六位作为密码
         self.is_auto_fill_pwd = is_auto_fill_pwd
 
@@ -66,6 +66,8 @@ class BaseLoginTaskNode(BasePYNode):
             return False, "用户名为空"
         if not self.password or not self.password.strip():
             return False, "密码为空"
+        if not self.login_url:
+            return False, "登录地址为空"
 
         # 关闭其他页面，重登的时候清除掉其余的窗口
         login_page = self.get_latest_window() or await self.context.new_page()
@@ -77,6 +79,10 @@ class BaseLoginTaskNode(BasePYNode):
         await self.enter_login_page()
         # 登录
         return await self.do_login()
+
+    def get_default_login_url(self) -> Optional[str]:
+        """Components may provide a runtime fallback when configuration is blank."""
+        return getattr(self, "default_login_url", None)
 
     async def enter_login_page(self):
         """

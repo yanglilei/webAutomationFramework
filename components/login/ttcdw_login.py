@@ -13,6 +13,8 @@ class TTCDWLogin(BaseLoginTaskNode):
     https://www.ttcdw.cn/p/uc/login?service=https%3A%2F%2Fwww.ttcdw.cn%2Fp%2Fuc%2Fhome
 
     """
+    default_login_url = "https://www.ttcdw.cn/p/uc/login?service=https%3A%2F%2Fwww.ttcdw.cn%2Fp%2Fuc%2Fhome"
+
     async def do_login(self) -> Tuple[bool, str]:
         el_username = await self.get_elem_with_wait_by_css(10, "input#phone_it")
         if not el_username:

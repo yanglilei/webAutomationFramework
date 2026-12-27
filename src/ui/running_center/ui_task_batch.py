@@ -13,11 +13,12 @@ from src.frame.common import constants
 
 from src.frame.base.ui.base_table_widget import BaseTableWidget, EditableField, TableHeader, QueryField
 from src.frame.dao.db_manager import db
+from src.frame.services.task_type_catalog import TaskTypeTable, type_labels
 from src.ui.running_center.ui_batch_config import BatchConfigDialog
 from src.ui.widgets.desktop_style import CONTROLS, SELECTED, desktop_theme, set_tone, use_theme
 
 
-class UITaskBatch(BaseTableWidget):
+class UITaskBatch(TaskTypeTable, BaseTableWidget):
     """
     任务批次表
     """
@@ -28,9 +29,6 @@ class UITaskBatch(BaseTableWidget):
         self.project_dao = db.project_dao
         self.task_tmpl_dao = db.task_tmpl_dao
         self.execute_status_mapping = {0: "待运行", 1: "已提交/运行中", 2: "已结束", 3: "已取消"}
-        self.business_type_mapping = {"learning": "学习", "exam": "考试", "login": "登录", "score": "查询成绩",
-                                      "choose_course": "选课", "upload": "上传作业", "download": "下载证书",
-                                      "collect": "采集信息"}
         self.user_mode_mapping = {0: "无用户", 1: "表格", 2: "文本"}
         self.run_mode_mapping = {1: "全自动", 2: "半自动"}
         self.project_options = []
@@ -41,6 +39,7 @@ class UITaskBatch(BaseTableWidget):
         self._located_batch_no = ""
         self._focus_located_batch = False
         super().__init__(is_need_search=True, is_support_clear_all=False, is_support_export=False, is_support_add=False)
+        self.watch_task_types()
 
     def init_ui(self):
         super().init_ui()
@@ -87,7 +86,7 @@ class UITaskBatch(BaseTableWidget):
             TableHeader('状态', 'execute_status'),
             TableHeader('项目名称', 'project_name'),
             TableHeader('任务模板名', 'task_tmpl_name'),
-            TableHeader('业务类型', 'business_type'),
+            TableHeader('任务类型', 'business_type'),
             TableHeader('配置版本', 'config_status', is_edit_visible=False, is_add_visible=False),
             TableHeader('运行模式', 'run_mode'),
             TableHeader('用户模式', 'user_mode'),

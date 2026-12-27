@@ -9,6 +9,8 @@ class EneaLogin(BaseLoginTaskNode):
     学习公社登录（旧版学习公社）
     登录地址：https://study.enaea.edu.cn/login.do
     """
+    default_login_url = "https://study.enaea.edu.cn/login.do"
+
     async def do_login(self) -> Tuple[bool, str]:
         return await self._login()
 

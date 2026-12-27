@@ -32,17 +32,22 @@ class NodeLibrary(QTreeWidget):
         groups={}
         query=query.strip().casefold()
         for node_id,node in self.catalog.items():
+            if node.get("historical"):
+                continue
             kind=TYPE_NAMES.get(node["type"],node["type"] or "其他")
-            if query and query not in f"{node['name']} {node['code']} {kind} {node['component_path']}".casefold():continue
+            code = node.get("series_code") or node["code"]
+            if query and query not in f"{node['name']} {code} {kind} {node['component_path']}".casefold():continue
             if kind not in groups:
                 group=QTreeWidgetItem([kind])
                 group.setFlags(group.flags() & ~Qt.ItemIsDragEnabled)
                 self.addTopLevelItem(group)
                 groups[kind]=group
-            item=QTreeWidgetItem([node["name"]])
+            suffix = " V"+str(node["revision"]) if node.get("revision",1)>1 else ""
+            item=QTreeWidgetItem([node["name"]+suffix])
             item.setData(0,Qt.UserRole,node_id)
-            item.setToolTip(0,f"{node['code']} · {node['component_path']}")
+            item.setToolTip(0,f"{code} · {node['component_path']}")
             if not node["status"]:
+                item.setDisabled(True)
                 item.setForeground(0,QBrush(QColor("#94a3b8")))
                 item.setText(0,node["name"]+"（停用）")
             groups[kind].addChild(item)

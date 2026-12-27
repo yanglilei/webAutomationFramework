@@ -14,7 +14,7 @@ from PyQt5.QtGui import QFont, QIcon
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QListWidget, QStackedWidget,
     QVBoxLayout, QHBoxLayout, QLabel, QListWidgetItem, QStyleFactory, QPushButton, QTextEdit, QMessageBox, QStatusBar,
-    QTextBrowser, QGroupBox
+    QTextBrowser, QGroupBox, QMenu, QSystemTrayIcon
 )
 
 from src.frame.common import constants
@@ -24,6 +24,7 @@ from src.frame.common.qt_log_redirector import LOG, qt_logger
 from src.frame.dao.db_manager import db
 from src.frame.services.execution_service import has_running_task
 from src.ui.config_center.ui_config_center import ConfigCenterWidget
+from src.ui.ui_crm_connection import CrmConnectionPage
 from src.ui.widgets.desktop_style import MUTED, NAVIGATION, SUCCESS, desktop_theme, navigation_icon, set_tone, use_theme
 from src.utils.sys_path_utils import SysPathUtils
 
@@ -55,7 +56,7 @@ class ConfigCenterPage(BasePage):
 
     def init_ui(self):
         ly_main = QVBoxLayout()
-        settings = ConfigCenterWidget()
+        self.settings = settings = ConfigCenterWidget()
         settings.tab_quick_create.batch_open_requested.connect(self.batch_open_requested)
         ly_main.addWidget(settings)
         self.setLayout(ly_main)
@@ -321,6 +322,57 @@ class MainWindow(QMainWindow):
         self.set_style()
         self.setWindowIcon(QIcon(str(Path(SysPathUtils.get_icon_file_dir(), "xgs.ico"))))
 
+        self.tray = None
+        if QSystemTrayIcon.isSystemTrayAvailable() and not self.windowIcon().isNull():
+            self.tray = QSystemTrayIcon(self.windowIcon(), self)
+            self.tray.setToolTip(self.app_name)
+            menu = QMenu(self)
+            menu.addAction("打开小怪兽", self.restore_window)
+            menu.addAction("退出…", self.close)
+            self.tray.setContextMenu(menu)
+            self.tray.activated.connect(self.on_tray_activated)
+            self.crm_connection_page.attention.connect(self.notify_connection)
+            self.tray.show()
+            background = QPushButton("转入后台")
+            background.clicked.connect(self.hide)
+            self.status_bar.addPermanentWidget(background)
+
+    def notify_connection(self, text):
+        if self.tray and not self.isVisible():
+            self.tray.showMessage("小怪兽 · 请检查 CRM 连接", text, QSystemTrayIcon.Warning)
+
+    def restore_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.restore_window()
+
+    def closeEvent(self, event):
+        worker = self.crm_connection_page.worker
+        if (worker and worker.isRunning()) or has_running_task():
+            self.restore_window()
+            box = QMessageBox(self)
+            box.setWindowTitle("退出小怪兽")
+            detail = (f"当前有 {len(worker.active)} 项 CRM 任务、{len(worker.local_active)} 个纳管本地批次。"
+                      if worker and worker.isRunning() else "本地任务正在运行。")
+            box.setText(detail + "退出将停止接单并中断运行中的任务。")
+            cancel = box.addButton("返回", QMessageBox.RejectRole)
+            background = box.addButton("转入后台", QMessageBox.ActionRole) if self.tray else None
+            quit_button = box.addButton("确认退出", QMessageBox.DestructiveRole)
+            box.setDefaultButton(cancel)
+            box.exec_()
+            if box.clickedButton() != quit_button:
+                event.ignore()
+                if background and box.clickedButton() == background:
+                    self.hide()
+                return
+        if self.tray:
+            self.tray.hide()
+        super().closeEvent(event)
+
     def running_limit(self, key="com.ptzhs.xgs2026"):
         shared_memory = QSharedMemory(self)
         shared_memory.setKey(key)
@@ -453,7 +505,8 @@ class MainWindow(QMainWindow):
         set_tone(self.running_label, "success" if is_running else "")
 
     def refresh_running_status(self):
-        self.update_running_indicator(has_running_task())
+        worker = self.crm_connection_page.worker
+        self.update_running_indicator(has_running_task() or bool(worker and (worker.active or worker.local_active)))
 
     def on_activation_status_changed(self, is_activated, remaining_text):
         """激活状态变化时更新UI"""
@@ -498,9 +551,10 @@ class MainWindow(QMainWindow):
 
         # 导航项（与页面一一对应）
         nav_items = [
-            ("配置中心", "settings"),
-            ("运行中心", "batches"),
+            ("模板与设置", "settings"),
+            ("本地任务", "batches"),
             ("运行日志", "logs"),
+            ("CRM 托管", "batches"),
         ]
         if self.is_need_activate:
             nav_items.append(("软件激活", "activation"))
@@ -512,7 +566,8 @@ class MainWindow(QMainWindow):
 
         # 绑定导航点击事件（切换页面）
         self.nav_list.currentRowChanged.connect(self.switch_page)
-        self.nav_list.setCurrentRow(0)  # 默认选中第一个页面
+        self.nav_list.setCurrentRow(self.stacked_widget.indexOf(self.crm_connection_page)
+                                    if self.crm_connection_page.bound else 0)
 
         # 添加到导航布局
         nav_layout.addWidget(self.nav_list)
@@ -522,6 +577,18 @@ class MainWindow(QMainWindow):
         for row in range(self.nav_list.count()):
             item = self.nav_list.item(row)
             item.setIcon(navigation_icon(item.data(Qt.UserRole)))
+
+    def refresh_local_templates(self):
+        settings = self.config_center_page.settings
+        settings.tab_quick_create.refresh_templates()
+        if settings.tab_create_task:
+            settings.tab_create_task.async_refresh_table()
+
+    def view_local_copies(self, ids):
+        settings = self.config_center_page.settings
+        self.nav_list.setCurrentRow(self.stacked_widget.indexOf(self.config_center_page))
+        settings.tab_widget.setCurrentIndex(1)
+        settings.tab_create_task.show_copies(ids)
 
     def create_stacked_widget(self):
         """创建右侧堆叠窗口（存放所有业务页面）"""
@@ -539,6 +606,11 @@ class MainWindow(QMainWindow):
         stacked_widget.addWidget(self.config_center_page)
         stacked_widget.addWidget(self._running_center_placeholder)
         stacked_widget.addWidget(self.log_page)
+        self.crm_connection_page = CrmConnectionPage(self.version)
+        stacked_widget.addWidget(self.crm_connection_page)
+        self.crm_connection_page.deliveries.changed.connect(self.refresh_local_templates)
+        self.crm_connection_page.deliveries.view_copies.connect(self.view_local_copies)
+        QApplication.instance().aboutToQuit.connect(self.crm_connection_page.shutdown)
 
         stacked_widget.addWidget(self.activation_page)
 
@@ -595,6 +667,9 @@ class MainWindow(QMainWindow):
         font = QFont(families.get(sys.platform, "Sans Serif"), 10)
         QApplication.setFont(font)
         use_theme(self, NAVIGATION)
+        width = max(self.nav_list.fontMetrics().horizontalAdvance(self.nav_list.item(i).text())
+                    for i in range(self.nav_list.count()))
+        self.nav_widget.setFixedWidth(max(142, width + 68))
 
 
 def qt_message_handler(msg_type, context, msg):

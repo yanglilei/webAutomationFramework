@@ -253,10 +253,10 @@ class BaseMonitorCourseTaskNode(BasePYNode):
     # -------------------------- 可选重写方法（子类按需扩展） --------------------------
     def _get_default_poll_interval(self) -> int:
         """
-        获取默认轮询间隔（子类可重写，默认10秒）
+        获取默认轮询间隔（子类可重写，默认3秒）
         :return: 轮询间隔（秒）
         """
-        return 10
+        return 3
 
     def _get_default_max_poll_times(self) -> int:
         """

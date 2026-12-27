@@ -3,6 +3,7 @@ from typing import Dict, Optional, Any, List, Tuple
 from src.frame.common.decorator.singleton import singleton
 from src.frame.common.exceptions import BusinessException
 from src.frame.dao.base_db import BaseDB
+from src.frame.dao.table_order import restrict_table_ids, table_order_by
 from src.frame.dao.task_tmpl_dao import TaskTmplDAO
 
 
@@ -29,17 +30,32 @@ CREATE TABLE IF NOT EXISTS tb_project (
         if self.get_by_name(project_info["name"]):
             raise BusinessException("该项目已存在！")
 
-        sql = """INSERT INTO tb_project (name, remark) VALUES (?, ?)"""
-        params = (project_info["name"], project_info["remark"])
-        try:
-            with self.get_db_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute(sql, params)
-                new_project_id = cursor.lastrowid
-            return new_project_id
-        except:
-            self.logger.exception(f"新增项目失败 | 项目名称：{project_info['name']}")
-            return None
+        with self.get_db_connection(write=True) as conn:
+            if not conn.execute("SELECT 1 FROM pragma_table_info('tb_project') WHERE name='archived'").fetchone():
+                return conn.execute("INSERT INTO tb_project(name,remark) VALUES(?,?)",
+                                    (project_info["name"], project_info.get("remark",""))).lastrowid
+            info = self._validated(conn, project_info)
+            return conn.execute("""INSERT INTO tb_project(name,code,description,remark,archived)
+                VALUES(?,?,?,?,?)""", (info["name"],info["code"],info["description"],info["remark"],info["archived"])).lastrowid
+
+    @staticmethod
+    def _validated(conn, info, previous=None):
+        name = (info.get("name") or "").strip()
+        code = (info.get("code") or "").strip() or None
+        if not name or len(name)>150 or len(code or "")>64:
+            raise BusinessException("请填写项目名称（最多 150 字），编号限 64 字")
+        if previous and previous["code"] and code != previous["code"]:
+            raise BusinessException("已登记编号不能更改")
+        if conn.execute("SELECT id FROM tb_project WHERE (name=? OR code=?) AND id<>?",
+                        (name,code,previous["id"] if previous else -1)).fetchone():
+            raise BusinessException("项目名称或编号已存在")
+        for key in ("description", "remark"):
+            if len(info.get(key) or "") > 500 and (not previous or previous[key]!=info[key]):
+                raise BusinessException("说明或备注最多 500 字")
+        if info.get("archived",0) not in (0,1):
+            raise BusinessException("项目状态无效")
+        return dict(name=name,code=code,description=info.get("description") or "",
+                    remark=info.get("remark") or "",archived=info.get("archived",0))
 
     def get_by_name(self, project_name: str) -> Optional[Dict[str, Any]]:
         sql = """SELECT * FROM tb_project WHERE name = ?"""
@@ -81,107 +97,44 @@ CREATE TABLE IF NOT EXISTS tb_project (
         if "id" in update_info:
             raise ValueError("项目主键ID不可修改！")
 
-        record = self.get_by_id(project_id)
-        if not record:
-            raise BusinessException("项目不存在！")
+        with self.get_db_connection(write=True) as conn:
+            previous = conn.execute("SELECT * FROM tb_project WHERE id=?", (project_id,)).fetchone()
+            if not previous:
+                raise BusinessException("项目不存在，请刷新")
+            info = self._validated(conn, {**dict(previous), **update_info}, previous)
+            conn.execute("""UPDATE tb_project SET name=?,code=?,description=?,remark=?,archived=?,
+                update_time=datetime('now','localtime') WHERE id=?""",
+                (info["name"],info["code"],info["description"],info["remark"],info["archived"],project_id))
+        return True
 
-        if record.get("name") != update_info.get("name") and self.get_by_name(update_info.get("name")):
-            raise BusinessException("该项目已存在！")
-
-        # 2. 过滤空字段，组装更新SQL
-        update_fields = []
-        params = []
-        for field, value in update_info.items():
-            update_fields.append(f"{field} = ?")
-            params.append(value)
-
-        if update_fields:
-            update_fields.append("update_time = datetime('now', 'localtime')")
-        # 3. 拼接主键条件
-        params.append(project_id)
-        sql = f"UPDATE tb_project SET {','.join(update_fields)} WHERE id = ?"
-        # 4. 执行更新
-        with self.get_db_connection() as conn:
-            conn.execute(sql, params)
-
-    def get_total_count(self, name: Optional[str] = None) -> int:
-        """获取项目总条数（支持按名称模糊筛选，分页必备）"""
-        sql = "SELECT COUNT(*) AS total FROM tb_project"
-        params = []
-        where_conditions = []  # 条件集合，自动拼接
-
-        # 条件1：新增任务名称模糊筛选（核心优化）
+    @staticmethod
+    def _list_filters(name, ids):
+        clauses, params = [], []
         if name and name.strip():
-            where_conditions.append("name LIKE ?")
-            params.append(f"%{name.strip()}%")
+            clauses.append("(name LIKE ? OR code LIKE ?)")
+            params.extend([f"%{name.strip()}%"] * 2)
+        restrict_table_ids(clauses, params, ids)
+        return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
 
-        # 拼接多条件（多个条件用AND连接，无则不拼接）
-        if where_conditions:
-            sql += " WHERE " + "and ".join(where_conditions)
-
+    def get_total_count(self, name: Optional[str] = None, *, ids=None) -> int:
+        where, params = self._list_filters(name, ids)
         with self.get_db_connection() as conn:
-            row = conn.execute(sql, params).fetchone()
-        return row["total"] if row else 0
+            return conn.execute("SELECT COUNT(*) FROM tb_project" + where, params).fetchone()[0]
 
-    def get_list_by_page(self,
-                         page_num: int = 1,
-                         page_size: int = 10,
-                         name: Optional[str] = None) -> List[Dict]:
-        """
-        分页查询项目列表（核心翻页方法）
-        :param page_num: 当前页码，默认1（前端UI通用规则，从1开始）
-        :param page_size: 每页条数，默认10
-        :param name: 可选，按任务名称筛选，支持全模糊查询，None则查全部
-        :return: 当前页任务数据列表
-        """
-        # 边界值校验（防异常）
-        if page_num < 1: page_num = 1
-        if page_size < 1 or page_size > 100: page_size = 10  # 限制最大页条数，防性能问题
-
-        # SQLite分页核心语法：LIMIT 条数 OFFSET 偏移量（偏移量=(页码-1)*页大小）
-        offset = (page_num - 1) * page_size
-        sql = "SELECT * FROM tb_project"
-        params = []
-        where_conditions = []
-
-        # 拼接筛选条件
-        if name and name.strip():
-            where_conditions.append("name LIKE ?")
-            params.append(f"%{name.strip()}%")
-
-        if where_conditions:
-            sql += " WHERE " + "and ".join(where_conditions)
-        # 拼接分页+排序（按创建时间倒序，最新任务在前，符合业务习惯）
-        sql += " ORDER BY create_time DESC LIMIT ? OFFSET ?"
-        params.extend([page_size, offset])
-
-        # 执行查询
+    def get_list_by_page(self, page_num=1, page_size=10, name=None, *, order=None, ids=None) -> List[Dict]:
+        where, params = self._list_filters(name, ids)
+        size = page_size if 1 <= page_size <= 100 else 10
+        columns = {field: field for field in ("id", "name", "code", "archived", "create_time", "update_time")}
+        sort_sql = table_order_by(order, columns, "create_time DESC, id DESC")
+        sql = "SELECT * FROM tb_project" + where + sort_sql + " LIMIT ? OFFSET ?"
         with self.get_db_connection() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            rows = conn.execute(sql, (*params, size, (max(1, page_num) - 1) * size)).fetchall()
         return [self.dict_from_row(row) for row in rows]
 
-    def get_page_data(self,
-                      page_num: int = 1,
-                      page_size: int = 10,
-                      name: Optional[str] = None) -> Tuple[List[Dict[str, Any]], int]:
-        """
-        ✅ 对外统一调用【推荐】- 标准化分页数据返回（Qt UI直接绑定）
-        :return: 包含总条数、总页数、分页参数、数据的完整字典
-        """
-        total_count = self.get_total_count(name)  # 总条数
-        # total_page = math.ceil(total_count / page_size) if total_count > 0 else 1  # 总页数
-        task_list = self.get_list_by_page(page_num, page_size, name)  # 当前页数据
-        return task_list, total_count
-        # 标准化返回格式（UI端无需二次处理，直接取值）
-        # return {
-        #     "page_num": page_num,  # 当前页码
-        #     "page_size": page_size,  # 每页条数
-        #     "total_count": total_count,  # 数据总条数
-        #     "total_page": total_page,  # 总页数
-        #     "has_next": page_num < total_page,  # 是否有下一页
-        #     "has_prev": page_num > 1,  # 是否有上一页
-        #     "data": task_list  # 当前页任务数据列表
-        # }
+    def get_page_data(self, page_num=1, page_size=10, name=None, *, order=None, ids=None):
+        total = self.get_total_count(name, ids=ids)
+        rows = self.get_list_by_page(page_num, page_size, name, order=order, ids=ids)
+        return rows, total
 
     def get_all(self) -> List[Dict[str, Any]]:
         sql = """SELECT * FROM tb_project"""

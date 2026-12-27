@@ -46,17 +46,17 @@ class DBManager(BaseDB):
 
     def _ensure_initialized(self):
         # 脚本和后台线程首次访问时才升级，导入模块不连接业务库。
-        if self._initialized_path != base_db.DB_FILE_PATH:
+        if self._initialized_path != getattr(self, "database_path", base_db.DB_FILE_PATH):
             self.init_database(force=False)
 
     def init_database(self, *, force=True):
         with self._init_lock:
-            if not force and self._initialized_path == base_db.DB_FILE_PATH:
+            if not force and self._initialized_path == getattr(self, "database_path", base_db.DB_FILE_PATH):
                 return
             self._initialized_path = None
             with self.get_db_connection(write=True) as conn:
                 migrate(conn, self.get_init_sql(), self.logger)
-            self._initialized_path = base_db.DB_FILE_PATH
+            self._initialized_path = getattr(self, "database_path", base_db.DB_FILE_PATH)
 
     # 核心跨表业务：合并节点固有参数+任务动态参数
     def get_merged_node_params(self, task_tmpl_id: str, node_id: str) -> Dict[str, Any]:
@@ -85,3 +85,47 @@ if __name__ == '__main__':
 
     task = db.task_tmpl_dao.get_by_id(1)
     print(task)
+
+# Dedicated DAO instances keep background connections separate from local editing.
+from copy import copy
+from pathlib import Path
+
+
+def isolated_database(path):
+    manager = copy(db)
+    manager._init_lock = threading.Lock()
+    manager._initialized_path = None
+    manager.database_path = str(path)
+    daos = []
+    for name, value in vars(db).items():
+        if name.endswith("_dao"):
+            dao = copy(value)
+            dao.database_path = manager.database_path
+            dao.before_connect = manager._ensure_initialized
+            setattr(manager, name, dao)
+            daos.append(dao)
+    manager._daos = tuple(daos)
+    return manager
+
+
+class ManagedStore:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._store = None
+
+    def __getattr__(self, name):
+        path = str(Path(base_db.DB_FILE_PATH).parent / "crm" / "runtime.db")
+        with self._lock:
+            if self._store is None or self._store.database_path != path:
+                store = isolated_database(path)
+                # Only device-specific browser settings seed the isolated runtime.
+                with db.data_dict_dao.get_db_connection() as local:
+                    rows = local.execute("SELECT key,value,name FROM tb_data_dict WHERE key IN "
+                                         "('browser_exe_position','headless_mode')").fetchall()
+                with store.data_dict_dao.get_db_connection(write=True) as conn:
+                    conn.executemany("INSERT OR IGNORE INTO tb_data_dict(key,value,name) VALUES(?,?,?)", rows)
+                self._store = store
+            return getattr(self._store, name)
+
+
+managed_db = ManagedStore()

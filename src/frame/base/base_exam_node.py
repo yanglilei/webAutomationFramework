@@ -42,7 +42,7 @@ class BaseMCQExamTaskNode(BasePYNode):
     #         self.state = NodeState.RUNNING
 
     def set_up(self):
-        self.interval = float(self.node_config.get("node_params", {}).get("interval"))  # 间隔时间
+        self.interval = float(self.node_config.get("node_params", {}).get("interval", 0.0))  # 间隔时间
         self.is_test_mode = self.node_config.get("node_params", {}).get("is_test_mode")  # 测试模式
         self.question_bank_handler = self.init_question_bank_handler()
 

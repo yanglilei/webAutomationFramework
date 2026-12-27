@@ -4,9 +4,10 @@ from PyQt5.QtWidgets import QPushButton
 
 from src.frame.base.ui.base_table_widget import BaseTableWidget, EditableField, TableHeader, QueryField
 from src.frame.dao.db_manager import db
+from src.frame.services.task_type_catalog import TaskTypeTable, type_labels
 
 
-class UIScheduledTask(BaseTableWidget):
+class UIScheduledTask(TaskTypeTable, BaseTableWidget):
     """
     定时任务表
     """
@@ -17,22 +18,20 @@ class UIScheduledTask(BaseTableWidget):
         self.task_tmpl_dao = db.task_tmpl_dao
         # self.execute_status_mapping = {0: "待运行", 1: "运行中", 2: "已结束", 3: "已取消"}
         self.status_mapping = {0: "禁用", 1: "启用"}
-        self.business_type_mapping = {"learning": "学习", "exam": "考试", "login": "登录", "score": "查询成绩",
-                                      "choose_course": "选课", "upload": "上传作业", "download": "下载证书",
-                                      "collect": "采集信息"}
         self.user_mode_mapping = {0: "无用户", 1: "表格", 2: "文本"}
         self.project_options = []
         self.project_mapping = {}
         self.force_stop_action = None
         self.btn_force_terminate: Optional[QPushButton] = None  # 强制终止按钮
         super().__init__(is_need_search=True, is_support_clear_all=False, is_support_export=False, is_support_add=False)
+        self.watch_task_types()
 
     def get_headers(self) -> List[TableHeader]:
         return [
             TableHeader('ID', 'id'),
             TableHeader('项目名称', 'project_name'),
             TableHeader('任务模板名', 'task_tmpl_name'),
-            TableHeader('业务类型', 'business_type'),
+            TableHeader('任务类型', 'business_type'),
             TableHeader('状态', 'status'),
             TableHeader('上次执行时间', 'last_run_time'),
             TableHeader('下次执行时间', 'next_run_time'),

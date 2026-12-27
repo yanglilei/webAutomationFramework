@@ -141,8 +141,8 @@ class FixedParameter(QWidget):
     def __init__(self, definition, params):
         super().__init__()
         self.definition = definition
-        self.enabled = QCheckBox("已设置")
-        self.enabled.setToolTip("编辑值会自动勾选；取消勾选表示未配置。")
+        self.enabled = QCheckBox("保存此值")
+        self.enabled.setToolTip("勾选会保存当前值，取消勾选后按原有规则取值。编辑值通常会自动勾选。")
         self.enabled.setChecked(definition.key in params)
         self.editor = ParameterValue(params.get(definition.key, definition.default), definition)
         self.editor.changed.connect(self._value_changed)
@@ -167,8 +167,9 @@ class FixedParameter(QWidget):
 
 
 class NodeParamsEditor(QWidget):
-    def __init__(self, node_type, value=None, parent=None):
+    def __init__(self, node_type, value=None, parent=None, *, component=None):
         super().__init__(parent)
+        self.component = component
         self.node_type = node_type
         self.fixed = {}
         self.custom = []
@@ -202,17 +203,50 @@ class NodeParamsEditor(QWidget):
             self._show_raw(True)
             self._show_error(str(exc))
 
+    def set_component(self, spec):
+        if self.component == spec:
+            return
+        try:
+            params = self.value()
+        except BusinessException as exc:
+            self._show_error(str(exc))
+            return
+        self.component = spec
+        self._render(params)
+
+    def select_component(self, spec):
+        from src.frame.services.template_package import check_component
+
+        try:
+            params = self.value()
+            # 必填值可以在选择组件后填写。已输入的值必须与目标组件兼容。
+            check_component(spec, spec["kind"], params, required=False)
+        except (BusinessException, ValueError) as exc:
+            self._show_error(f"无法切换组件：{exc}")
+            return False
+        self.node_type = spec["kind"]
+        self.component = spec
+        self._render(params)
+        self._show_error("")
+        return True
+
     def _render(self, params):
         body = QWidget()
         layout = QVBoxLayout(body)
         self.fixed = {}
         self.custom = []
-        keys = node_type_parameters(self.node_type)
+        from src.frame.services.component_library import form_registry
+        registry = form_registry(self.component)
+        keys = list(node_type_parameters(self.node_type))
+        keys.extend(f["key"] for f in (self.component or {}).get("fields", []) if f["key"] not in keys)
         if keys:
             group = QGroupBox("固定参数")
             grid = QGridLayout(group)
-            for index, key in enumerate(keys):
-                definition = REGISTRY.get(key)
+            hint = QLabel("勾选「保存此值」后写入节点配置，取消勾选后按原有规则取值。")
+            hint.setWordWrap(True)
+            grid.addWidget(hint, 0, 0, 1, 2)
+            for index, key in enumerate(keys, start=1):
+                definition = registry.get(key)
                 label = QLabel(f"{definition.label}\n{key}")
                 label.setToolTip(key)
                 row = FixedParameter(definition, params)
