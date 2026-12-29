@@ -8,6 +8,9 @@ from playwright.async_api import Page
 from src.frame.base import BaseEnterCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class TTCDWEnterCourse(BaseEnterCourseTaskNode):
     """
@@ -16,19 +19,19 @@ class TTCDWEnterCourse(BaseEnterCourseTaskNode):
 
     course_page: Page = None
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 点击项目
         tab_projects = await self.get_elem_with_wait_by_xpath(10,
                                                               "//div[contains(@class, 'sec-menu') and contains(text(), '项目')]")
         if tab_projects:
             await tab_projects.click()
         else:
-            return False, "未找到项目标签"
+            return self.fail("未找到项目标签")
 
         btn_learn = await self.get_elem_with_wait_by_xpath(10,
                                                            "//div[@class='list']/div[contains(@class, 'item')]//a[@class='item_btn']")
         if not btn_learn:
-            return False, "未找到学习按钮"
+            return self.fail("未找到学习按钮")
         await btn_learn.click()
         await asyncio.sleep(2)
         # 打开新窗口
@@ -42,14 +45,14 @@ class TTCDWEnterCourse(BaseEnterCourseTaskNode):
                 await self.refresh()
                 el_title = await self.get_elem_with_wait_by_xpath(10, xpath)
                 if not el_title:
-                    return False, "未找到完善信息标题"
+                    return self.fail("未找到完善信息标题")
 
             if "请准确提交您的信息资料" in await el_title.text_content():  # 需要完善个人信息
                 self.logger.info("需要完善信息，开始完善信息...")
                 status, desc = await self.complete_information()
                 if not status:
                     self.logger.error(f"完善信息失败：{desc}")
-                    return False, desc
+                    return self.fail(desc)
                 else:
                     self.logger.info("完善信息成功！")
 
@@ -64,16 +67,16 @@ class TTCDWEnterCourse(BaseEnterCourseTaskNode):
                 status, desc = await self.choose_course()
                 if not status:
                     self.logger.error(f"选课失败：{desc}")
-                    return False, desc
+                    return self.fail(desc)
                 else:
                     self.logger.info("选课成功！")
         self.course_page = self.get_current_page()
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         first_unfinished_course = await self.get_first_unfinished_course()
         if not first_unfinished_course:
-            return False, "已完成！"
+            return self.finish("未找到可继续学习的专题，请核对列表")
 
         el_class_name = await self.get_relative_elem_by_xpath(first_unfinished_course, ".//span[@class='course-name']")
         course_name = await el_class_name.text_content()
@@ -83,13 +86,13 @@ class TTCDWEnterCourse(BaseEnterCourseTaskNode):
         await self.switch_to_window_by_url_key("course/videorevision")
         self.set_output_data("video_page", self.get_current_page())
         self.set_output_data("course_page", self.course_page)
-        return True, course_name
+        return self.entered(course_name)
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # await self.switch_to_window(self.course_page)
         await self.close_other_windows(self.course_page)
         await self.refresh()
-        return True, ""
+        return self.ready()
 
     async def complete_information(self) -> Tuple[bool, str]:
         xpath = "//div[@class='el-cascader']"

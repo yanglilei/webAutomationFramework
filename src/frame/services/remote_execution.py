@@ -57,6 +57,8 @@ def fingerprint(snapshot, root, component_hashes=None, cache=None):
     value = dict(start=codes[str(snapshot["task_tmpl"]["start_node_id"])],
                  nodes=sorted(normalized, key=lambda n: n["code"]),
                  config=snapshot["task_tmpl_config"])
+    if snapshot.get("execution_policy"):
+        value["execution_policy"] = {"schema": 4, "login_interval": snapshot["base_template_fields"]["login_interval"]}
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                                     separators=(",", ":")).encode()).hexdigest()
 
@@ -72,6 +74,10 @@ class RemoteUserManager(IUserManager):
 
     def execution_allowed(self):
         return self.run.allowed()
+
+    def observe(self, code, **values):
+        """把节点观察值交给当前远程运行实例，不能在组件中直接请求 CRM。"""
+        self.run.observe(code, **values)
 
     def record_execution_stage(self, stage):
         if stage in ("qualified", "not_qualified", "no_courses", "learning", "all_requirements_complete"):
@@ -146,6 +152,53 @@ class RemoteRun(ManagedRun):
         self.result = None
         self.manager = None
         self.snapshot_digest = assignment["template"]["digest"]
+        self.browser_identity = None
+        self.on_launch = None
+        self.observation = {}
+        self.sent_feedback = 0
+        self.next_feedback = 0
+        self.current_code = None
+        self.item = 0
+
+    def observe(self, code, *, status=None, details=None, text=None, at=None, final=False, **flags):
+        """保存一份最新观察值。
+
+        同一账号只保留最新点，避免高频轮询把 CRM 请求队列打满。终态仍由
+        CRM 事件队列可靠重试，普通过程点在下一轮反馈线程中批量发送。
+        """
+        from datetime import datetime, timezone
+        import re
+        # Installed node codes are namespaced per delivery. CRM stores package step codes.
+        if code:
+            code = re.sub(r"^crm_[0-9a-f]{32}_", "", code, count=1)
+        with self.event_lock:
+            prev = self.observation
+            value = dict(prev, seq=prev.get("seq",0)+1, node=code, **flags)
+            if status:
+                point = dict(status=status, details=details, step=code, item=max(1,self.item))
+                if text is not None:
+                    point.pop("details")
+                    point["text"] = text
+                old = prev.get("point",{})
+                changed = any(old.get(k)!=v for k,v in point.items())
+                if text is None and not changed and not prev.get("issue") and time.monotonic()<getattr(self,"next_sample",0):
+                    return
+                self.next_sample = time.monotonic()+60
+                point["at"] = at or datetime.now(timezone.utc).isoformat()
+                value.update(point=point, issue=None)
+                if not old or old.get("item") != self.item or (final and changed) or old.get("status")!=status:
+                    self.next_feedback = 0
+            else:
+                self.next_feedback = 0
+            self.observation = value
+
+    def hold(self, success):
+        self.held_since = time.monotonic()
+        if self.manager:
+            self.manager.clear_credentials()
+        self.observe(self.current_code, held="success" if success else "failed",
+                     issue=None if success else "execution_failed")
+
 
     def allowed(self):
         return not self.stop_requested.is_set() and time.monotonic() < self.deadline - 5
@@ -161,14 +214,13 @@ class RemoteRun(ManagedRun):
             self.manager.clear_credentials()
         if self.stop_requested.is_set() or not self.allowed():
             self.result = dict(outcome="review", stage=None)
-        elif success and stage:
+        elif success:
             self.result = dict(outcome="success", stage=stage)
-        elif self.manager and self.manager.login_failed:
-            self.result = dict(outcome="failed", stage="login_abnormal")
-        elif not success:
-            self.result = dict(outcome="review", stage=None)
         else:
-            self.result = dict(outcome="review", stage=None)
+            self.result = dict(outcome="failed", stage="login_abnormal" if self.manager and self.manager.login_failed else None)
+            self.observe(self.current_code, issue=self.observation.get("issue") or "execution_failed")
+        if self.observation:
+            self.result["feedback"] = self.observation
         self.notify_finished()
 
 
@@ -259,6 +311,7 @@ def start_remote(run, binding, credentials):
         username, password = credentials["username"], credentials["password"]
     else:
         username, password = run.batch_no, ""
+    run.browser_identity = credentials.get("browser_identity")
     run.manager = RemoteUserManager(run, username, password)
     from src.frame.dao.db_manager import managed_db
     run.database = managed_db if binding.get("delivery") else db

@@ -12,6 +12,9 @@ from src.frame.base.base_task_node import BasePYNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class HXJYWScoreAPI(BasePYNode):
     """
@@ -26,21 +29,22 @@ class HXJYWScoreAPI(BasePYNode):
     # 项目ID
     project_id: str = ""
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         self.project_code = self.get_prev_output().get("project_code")
         if not self.project_code:
             self.logger.error("项目编码不能为空")
-            return False
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
         self.kw_project_name = self.node_config.get("node_params", {}).get("kw_project_name")
         await self.get_score()
         # await self.update_exam_score()
-        return True
+        return self.ready()
 
     async def update_exam_score(self):
         score = await self.get_user_score()
         self.logger.info("考试得分：%s" % score)
         if self.user_mode == 1:
-            self.user_manager.update_record_by_username(self.username, {6: score})
+            if self.user_manager:
+                self.user_manager.update_record_by_username(self.username, {6: score})
 
     async def get_user_score(self):
         await self.switch_to_latest_window()
@@ -168,9 +172,13 @@ class HXJYWScoreAPI(BasePYNode):
         #     scores = await self._get_score(self.project_id, self.user_id)
         # else:
         #     scores = await self._get_score2(self.plan_id, self.phase_id)
+        value = str(scores[1]).strip().removesuffix("分").strip()
+        if value.replace(".", "", 1).isdigit():
+            self.feedback.progress(f"成绩 {value} 分")
         scores_ = f"总分：{scores[1]}，合格分：{scores[0]}"
         self.logger.info(scores_)
-        self.user_manager.update_record_by_username(self.username, {4: scores_})
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, {4: scores_})
         # return scores[1] >= scores[0]
 
     async def _handle_complete_info_tips(self):
@@ -322,6 +330,9 @@ class HXJYWScoreAPI(BasePYNode):
         if total_score_elem:
             content = await total_score_elem.text_content()
             total_score = content[3:]
+            value = str(total_score).strip().removesuffix("分").strip()
+            if value.replace(".", "", 1).isdigit():
+                self.feedback.progress(f"成绩 {value} 分")
         else:
             total_score = "获取失败"
 

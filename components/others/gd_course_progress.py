@@ -13,6 +13,9 @@ from src.frame.common.exceptions import BusinessException
 from src.utils import SliderVerifyUtils, SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class GDEnterCourse(BaseEnterCourseTaskNode):
     main_window_url: str = ""
@@ -33,14 +36,14 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
     # 滑块验证码的背景图片保存位置
     background_img_path: str = ""
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 滑块验证码的滑块图片保存位置
         self.target_img_path = str(Path(SysPathUtils.get_tmp_file_dir(), self.username + "_2.png"))
         # 滑块验证码的背景图片保存位置
         self.background_img_path = str(Path(SysPathUtils.get_tmp_file_dir(), self.username + "_1.png"))
         self.subject_name = self.node_config.get("node_params", {}).get("subject_name")
         if not self.subject_name:
-            return False, "没有指定专题名称：subject_name"
+            return self.fail("没有指定专题名称：subject_name")
         self.main_window_url = await self.get_current_url()
 
         # 定位课程
@@ -61,17 +64,17 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
         # 进入章节页面
         try:
             await self.get_study_progress()
-            return True, ""
+            return self.ready()
         except:
             self.logger.exception("❌获取学习进度失败：")
-            return False, "没有获取到学习进度"
+            return self.fail("没有获取到学习进度")
 
-    async def enter_course(self) -> Tuple[bool, str]:
-        return True, ""
+    async def enter_course(self) -> "Decision":
+        return self.entered("")
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # await self.refresh()
-        return True, ""
+        return self.ready()
 
     async def enter_subject(self):
         course_tab = await self.get_elem_with_wait_by_xpath(20, "//div[@name='课程']", False)
@@ -185,7 +188,9 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
 
 
         desc = f"完成进度：{finished_count}/{total_count}，出勤次数：{attendance_count}，缺勤次数：{absence_count}，发帖次数：{send_count}，回帖次数：{reply_count}，获赞数：{like_count}。直播进度：{live_finished_count}/{live_total_count}个，观看时长：{live_living_time}分钟，回放时长：{live_playback_time}分钟"
-        self.user_manager.update_record_by_username(self.username, {5: desc})
+        self.feedback.progress(desc)
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, {5: desc})
         self.logger.info(f"✅{desc}")
 
     async def enter_chapters(self):
@@ -263,7 +268,7 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
                     pass
         else:
             self.logger.error("在“拓展阅读”页面没有找到“去阅读”的按钮，请人工介入检查，退出学习")
-            self.terminate("页面异常", True)
+            raise BusinessException("拓展阅读页面缺少去阅读按钮")
 
     async def _is_cur_content_contains_video(self):
         ret = False

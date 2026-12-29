@@ -20,6 +20,9 @@ from src.utils.qiniu_utils import FileOperatorResult, UploadFileOperator
 from src.utils.sys_path_utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 class CourseType(Enum):
     # 拓展阅读
     EXTEND_READING = "拓展阅读"
@@ -540,7 +543,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
     async def prepare_before_poll_monitor_course(self):
         self.course_page = self.get_prev_output().get("course_page")
         if not self.course_page:
-            self.terminate("课程页面不存在", True)
+            self.end_poll(self.fail("课程页面不存在"))
             return
         read_time_require = self.node_config.get("node_params").get("read_time_require", 600)
         self.read_time_require = int(read_time_require)
@@ -556,7 +559,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
             question_bank_handler = SimpleQuestionBankHandler(question_bank_key, question_bank_value)
             mooc1_exam_handler = ChaoXingMooc1ExamHandler(self, question_bank_handler, self.username, self.logger)
             await mooc1_exam_handler.handle()
-            self.terminate("已完成")
+            self.end_poll(self.switch_course("切换专题"))
             return
 
     async def single_poll_monitor(self):
@@ -570,7 +573,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
         # 有些页面中既有视频也有测验，可能还有其他的，
         if await self._is_current_tab_finished():
             await self._switch_next_task_point()
-            return
+            return self.keep_monitoring()
 
         flag, task_point_elem = await self._is_task_point_contains_video()
         if flag:  # 包含视频
@@ -582,7 +585,8 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
             # 当前视频的播放时间
             played_time, total_time = await self._get_played_time_and_total_time()
 
-            self.logger.info("【%s】总时长%s，已学习%s" % (self.content_name, total_time, played_time))
+            if message := self.progress_text(played_time, total_time):
+                self.feedback.progress(message)
 
             if played_time is None or total_time is None:
                 if not self.is_page_load_error:
@@ -597,7 +601,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
                         # self.terminate("获取时间失败，需要重启！")
                         # 获取时间失败，刷新页面
                         await self.refresh()
-                        return
+                        return self.keep_monitoring()
             else:
                 # TODO PAUSE BY ZCY 20251229 此处多余！任务点完成后会自动切换到下一个任务点！而不是直接切换到下一个目录！
                 # if played_time != "00:00:00" and total_time != "00:00:00" and played_time >= total_time:
@@ -639,7 +643,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
                         # self.terminate("视频卡住8分钟了，需要重启！")
                         # 视频卡住8分钟了，刷新页面
                         await self.refresh()
-                        return
+                        return self.keep_monitoring()
         else:  # 非视频，阅读文档或做测验等
             # self._switch_to_main_iframe()
             # iframe = self.get_relative_elem(task_point_elem, (By.XPATH, "./iframe"))
@@ -658,7 +662,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
                         # self.switch_to_frame(iframe)
                         target_iframe = task_point_elem.frame_locator(f"xpath=./iframe")
                         await self._read_docs(target_iframe, object_id)
-                        return
+                        return self.keep_monitoring()
                     if job_id:
                         if "read" in job_id:
                             # 拓展阅读
@@ -671,7 +675,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
                             await self.handle_exam_task_point()
                         else:
                             self.logger.info(f"未知任务点【{job_id}】，人工介入检查！")
-                        return
+                        return self.keep_monitoring()
                     if not class_desc and not job_id:
                         # self.logger.info("问卷调查或者考试")
                         self.content_name = await self.get_current_content_name()
@@ -686,7 +690,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
                         else:
                             self.logger.info(f"未知任务点【{job_id}】，人工介入检查！")
                             # 防止还有未完成的测验，导致死循环！处理方式：切换到下一个任务点
-                        return
+                        return self.keep_monitoring()
                 else:
                     self.logger.error("没有找到任务点对应的iframe")
                     # 切换到下一个任务点
@@ -701,6 +705,8 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
                     # 直播课
                     self.logger.info("直播课，不处理")
                     await self._switch_next_task_point()
+
+        return self.keep_monitoring()
 
     async def clean_up(self):
         await super().clean_up()
@@ -1102,9 +1108,10 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
             self.set_output_data("skip_course", self.course_name)
             # 处理测验失败！，目前采用跳过处理
             if self.user_mode == 1:
-                self.user_manager.update_record_by_username(self.username,
-                                                            {5: "处理非视频任务点失败，需人工完成！"},
-                                                            False)
+                if self.user_manager:
+                    self.user_manager.update_record_by_username(self.username,
+                                                                {5: "处理非视频任务点失败，需人工完成！"},
+                                                                False)
             else:
                 self.logger.warning("处理非视频任务点失败，需人工完成！")
 
@@ -1125,7 +1132,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
                 self.first_cal_time_flag = True
             else:
                 # 没有下一个任务，则退出
-                self.terminate("当前课程已完成！")
+                self.end_poll(self.switch_course("切换专题"))
 
     async def _get_all_unfinished_task_points(self):
         # 获取当前页面中未完成的任务点
@@ -1196,7 +1203,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
         read_btn = await self.get_elem_with_wait_by_xpath(20, "//span[text()='去阅读']", iframe=iframe2)
         if not read_btn:
             self.logger.error("在“拓展阅读”页面没有找到“去阅读”的按钮，刷新页面！")
-            # self.terminate("页面异常", True)
+            # raise BusinessException("拓展阅读页面缺少去阅读按钮")
             # “拓展阅读”页面没有找到“去阅读”按钮，刷新页面
             await self.refresh()
             return
@@ -1221,7 +1228,7 @@ class ChaoXingMonitorCourse(BaseMonitorCourseTaskNode):
         read_btn = await self.get_elem_with_wait_by_xpath(20, "//span[text()='去阅读']", iframe=iframe)
         if not read_btn:
             self.logger.error("在“拓展阅读”页面没有找到“去阅读”的按钮，刷新页面！")
-            # self.terminate("页面异常", True)
+            # raise BusinessException("拓展阅读页面缺少去阅读按钮")
             # “拓展阅读”页面没有找到“去阅读”按钮，刷新页面
             await self.refresh()
             return

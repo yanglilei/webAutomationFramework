@@ -6,26 +6,32 @@ from typing import Dict, Tuple
 from src.frame.base.base_task_node import BasePYNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class TeacherEDUUserInfo(BasePYNode):
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         project_id = self.node_config.get("node_params", {}).get("project_id", "")
         status, desc = await self._enter_project(project_id)
         if not status:
-            return False, desc
-        return True, ""
+            return self.fail(desc)
+        return self.ready()
 
-    async def execute(self, context: Dict) -> bool:
-        status, msg = await self.prepare_before_first_enter_course()
-        if not status:
-            self.logger.error(f"获取用户信息失败：{msg}")
-            return False
+    async def execute(self, context: Dict) -> "Decision":
+        prepared = await self.prepare_before_first_enter_course()
+        if prepared.action != "continue":
+            return prepared
         el_username = await self.get_elem_with_wait_by_css(20, "p.userName")
         username = await el_username.text_content() if el_username else ""
         el_course = await self.get_elem_with_wait_by_xpath(10, "//div[@class='dict']/span[5]")
         course = await el_course.text_content() if el_course else ""
-        self.logger.info(f"获取用户信息成功：{username}_{course}")
-        self.user_manager.update_learning_status(self.username, f"{username}_{course}")
+        if not username:
+            return self.fail("未读取到用户信息")
+        self.logger.info("获取用户信息成功")
+        if self.user_manager:
+            self.user_manager.update_learning_status(self.username, f"{username}_{course}")
+        return self.ready()
 
 
     async def _enter_project(self, project_id):

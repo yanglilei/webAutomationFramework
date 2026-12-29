@@ -191,7 +191,8 @@ class TaskManager(QObject):
                         if not remote.allowed() or fingerprint(snapshot, SysPathUtils.get_root_dir(),
                                                                remote.component_hashes) != remote.snapshot_digest:
                             raise BusinessException("CRM 模板版本或租约已变化")
-                        snapshot["task_tmpl"]["is_quit_browser_when_finished"] = True
+                        if "login_interval" not in remote.assignment:
+                            snapshot["task_tmpl"]["is_quit_browser_when_finished"] = True
                     if batch["user_mode"] == 1:
                         check_before_start(batch["user_info"], snapshot.get("user_range_signature"))
                     elif batch["user_mode"] == 2:
@@ -203,7 +204,11 @@ class TaskManager(QObject):
                     if remote:
                         # The in-memory user manager replaces the Excel implementation.
                         batch["user_mode"] = 1
-                        batch["global_config"]["incognito_mode"] = True
+                        if "login_interval" in remote.assignment:
+                            from src.frame.services.remote_policy import apply_policy, local_settings
+                            apply_policy(snapshot, remote, local_settings())
+                        else:
+                            batch["global_config"]["incognito_mode"] = True
                     configs.append({"batch_no": batch["batch_no"], "batch_info": batch,
                                     "user_range_signature": snapshot.get("user_range_signature"),
                                     "remote_run": remote,

@@ -222,7 +222,10 @@ class BaseNode(ABC):
         }
 
 
-class BasePYNode(BaseNode, PlaywrightWebOperator, metaclass=ABCMeta):
+from .node_result import NodeActions
+
+
+class BasePYNode(NodeActions, BaseNode, PlaywrightWebOperator, metaclass=ABCMeta):
     """统一任务节点组件接口（所有组件均需实现该接口）"""
 
     def __init__(self, driver, user_manager: IUserManager, global_config: Dict, task_config: Dict, node_config: Dict,

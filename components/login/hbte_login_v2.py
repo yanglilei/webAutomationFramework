@@ -6,6 +6,9 @@ from src.frame.base.base_login_node import BaseLoginTaskNode
 from src.utils import MyDdddOcr
 
 
+from src.frame.base.node_result import Decision
+
+
 class HBTELoginTaskNode(BaseLoginTaskNode):
     # 监听页面加载/刷新事件
     async def on_page_load(self):
@@ -20,7 +23,7 @@ class HBTELoginTaskNode(BaseLoginTaskNode):
                         """)
         self.logger.info("✅ 页面已刷新/加载，body style 已自动移除")
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         await self.register_alert_handler(self._handle_alert)
         # 绑定事件
         self.get_current_page().on("load", self.on_page_load)
@@ -31,7 +34,7 @@ class HBTELoginTaskNode(BaseLoginTaskNode):
             username_input = await self.get_elem_with_wait_by_xpath(10, "//input[@name='id_number']")
             if not username_input:
                 self.logger.error("用户名输入框的位置超时了[10秒]，请检查网络")
-                return False, "用户名输入框的位置超时了[10秒]"
+                return self.fail("用户名输入框的位置超时了[10秒]")
 
             # 设置用户名
             await username_input.clear()
@@ -103,7 +106,7 @@ class HBTELoginTaskNode(BaseLoginTaskNode):
         # while True:
         #     await asyncio.sleep(1)
 
-        return ret
+        return self.migrated_login((ret))
 
     async def _handle_alert(self, dialog):
         await dialog.accept()

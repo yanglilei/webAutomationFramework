@@ -9,6 +9,9 @@ from src.frame.common.sys_config import SysConfig
 from src.utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class BETTMonitorCourse(BaseMonitorCourseTaskNode):
     project_id: str = ""
@@ -48,13 +51,13 @@ class BETTMonitorCourse(BaseMonitorCourseTaskNode):
         btn_next_content = await self.get_elem_by_css("a.layui-layer-btn0")
         if btn_next_content and await btn_next_content.is_visible():
             await self.js_click(btn_next_content)
-            return
+            return self.keep_monitoring()
 
         # 处理我在
         btn_im_here = await self.get_elem_by_css("div#divProof a.btn-ProofOk")
         if btn_im_here and await btn_im_here.is_visible():
             await self.js_click(btn_im_here)
-            return
+            return self.keep_monitoring()
 
         # 处理暂停
         video = await self.get_elem_by_css("div.CCH5playerContainer video")
@@ -72,13 +75,16 @@ class BETTMonitorCourse(BaseMonitorCourseTaskNode):
             if await self._is_course_finished_v2():
                 await self.close_latest_window()
                 self.logger.info(f"课程【{self.course_name}】已完成！准备切换到下一个课程！")
-                self.terminate("已完成")
-                return
+                self.end_poll(self.switch_course("已完成"))
+                return self.keep_monitoring()
 
         activate_content = await self.get_elem_by_xpath("//dd/a[@class='dd_active']")
         content_name = await activate_content.get_attribute("title") if activate_content else ""
         played_time, total_time = await self._get_played_time_and_total_time()
-        self.logger.info(f"【{content_name}】播放进度：{played_time}/{total_time}")
+        if message := self.progress_text(played_time, total_time, name=content_name):
+            self.feedback.progress(message)
+
+        return self.keep_monitoring()
 
     async def _is_course_finished(self):
         try:

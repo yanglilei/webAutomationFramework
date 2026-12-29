@@ -7,6 +7,9 @@ from src.frame.base import BaseLoginTaskNode
 from src.utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 class YanxiuLogin(BaseLoginTaskNode):
 
     # 异步监听请求
@@ -21,9 +24,9 @@ class YanxiuLogin(BaseLoginTaskNode):
                        "x-dt-clientid": client_id}
             self.set_output_data("headers", headers)
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         self.get_current_page().on("request", self.handle_request)
-        return await self._login()
+        return self.migrated_login((await self._login()))
 
     async def _login(self) -> Tuple[bool, str]:
         """

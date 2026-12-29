@@ -1,6 +1,9 @@
 from src.frame.base.base_monitor_course_node import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 class SAFEDUMonitorCourse(BaseMonitorCourseTaskNode):
 
     async def prepare_before_poll_monitor_course(self):
@@ -9,12 +12,15 @@ class SAFEDUMonitorCourse(BaseMonitorCourseTaskNode):
 
     async def single_poll_monitor(self):
         if await self.is_current_course_finished():
-            self.terminate("已学完！")
-            return
+            self.end_poll(self.switch_course("已学完！"))
+            return self.keep_monitoring()
         # 处理暂停
         await self.play_video("video.vjs-tech")
         remaining_time = await self.get_remaining_time()
-        self.logger.info(f"当前课程【{self.course_name}】剩余时间：{remaining_time}")
+        if message := self.progress_text(remaining_time, unit="remaining"):
+            self.feedback.progress(message)
+
+        return self.keep_monitoring()
 
     async def is_current_course_finished(self):
         elem = await self.get_elem_by_xpath("//div[@class='vjs-control-bar']/button[1]")

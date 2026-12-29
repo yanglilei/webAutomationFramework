@@ -13,6 +13,9 @@ from src.frame.common.exceptions import BusinessException
 from src.utils import SliderVerifyUtils, SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class GDSignIn(BasePYNode):
     main_window_url: str = ""
@@ -33,7 +36,7 @@ class GDSignIn(BasePYNode):
     # 滑块验证码的背景图片保存位置
     background_img_path: str = ""
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         # 滑块验证码的滑块图片保存位置
         self.target_img_path = str(Path(SysPathUtils.get_tmp_file_dir(), self.username + "_2.png"))
         # 滑块验证码的背景图片保存位置
@@ -41,7 +44,7 @@ class GDSignIn(BasePYNode):
         self.subject_name = self.node_config.get("node_params", {}).get("subject_name")
         if not self.subject_name:
             self.logger.error("没有指定专题名称：subject_name")
-            return False
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
         self.main_window_url = await self.get_current_url()
 
         # 定位课程
@@ -59,7 +62,7 @@ class GDSignIn(BasePYNode):
         if not self.sign_in_flag:
             await self.sign_in()
 
-        return True
+        return self.ready()
 
     async def enter_subject(self):
         course_tab = await self.get_elem_with_wait_by_xpath(20, "//div[@name='课程'] | //div[@name='我的课程']", False)

@@ -7,9 +7,12 @@ from src.frame.base import BaseLoginTaskNode
 from src.utils import MyDdddOcr
 
 
+from src.frame.base.node_result import Decision
+
+
 class LNLLLogin(BaseLoginTaskNode):
-    async def do_login(self) -> Tuple[bool, str]:
-        return await self._login()
+    async def do_login(self) -> "Decision":
+        return self.migrated_login((await self._login()))
 
     async def _login(self) -> Tuple[bool, str]:
         # 等待加载页面，出现登录窗口，username_input：用户名输入栏，password_input：密码输入栏

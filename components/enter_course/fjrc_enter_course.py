@@ -8,6 +8,9 @@ from src.frame.base import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class FJRCEnterCourse(BaseEnterCourseTaskNode):
     user_center_page_url = "https://fj.rcpxpt.com/usersCenter"
@@ -28,7 +31,7 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
 
     window_handle: Page = None
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         await self.switch_to_latest_window()
         await self.handle_area_tips()
         await self.handle_qrcode_alert()
@@ -37,10 +40,10 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
         if len(self.course_package_ids) == 0:
             # 没有课程包退出
             self.logger.info("学习退出！")
-            return False, "没有课程包退出！"
-        return True, ""
+            return self.fail("没有课程包退出！")
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         content_info = await self._get_next_content(self.course_package_ids)
         # content_info = {"type": "exercise", "url": "https://fj.rcpxpt.com/sysConfigItem/selectDetail/1327924?pId=27170"}
         if content_info:
@@ -48,7 +51,7 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
                 await self._learn_new_content(content_info["url"])
                 # 设置course_type为video
                 self.set_output_data("course_type", "video")
-                return True, content_info["content_name"]
+                return self.entered(content_info["content_name"])
             else:
                 # TODO 作测验未完成！！！TODO pause by zcy 20260616
                 # 当前任务结束，添加测验任务！等待测验完成之后，再学习最后一个章节
@@ -60,17 +63,17 @@ class FJRCEnterCourse(BaseEnterCourseTaskNode):
                 #     FJRCExerciseTask(self.web_browser, self.username, self.user_info_operator, content_info["url"]))
                 # 结束任务
                 # FJRCLearningTaskMonitor.instance().remove_task(self)
-                return True, "做测验"
+                return self.entered("做测验")
         else:
             # 退出学习
             self.logger.info("都学习完了！")
-            return False, "都学习完了！"
+            return self.finish("未找到可继续学习的专题，请核对列表")
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         user_center_page_url = "https://fj.rcpxpt.com/usersCenter"
         await self.open_in_new_window(user_center_page_url)
         await self.close_other_windows(self.get_current_page())
-        return True, ""
+        return self.ready()
 
     async def _learn_new_content(self, content_url):
         # 不是最后一个课程，新窗口打开该页面

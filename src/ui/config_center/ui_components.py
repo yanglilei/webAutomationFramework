@@ -73,6 +73,17 @@ class VersionDialog(QDialog):
                               ("组件说明",self.description), ("变更说明",self.change),
                               ("依赖版本",self.pins)):
             form.addRow(label,widget)
+        from src.frame.services.feedback_contract import declaration
+        try:
+            feedback = declaration(info["source"].encode())
+            summary = ("组件运行时可提交业务反馈" if not feedback else "无需业务反馈" if feedback.get("mode")=="none"
+                       else "、".join(feedback.get("progress",[])+feedback.get("result",[]))+" · "+
+                       "、".join(v["label"] for v in feedback.get("details",{}).values()))
+        except ValueError:
+            summary = "源码反馈声明无效，请修正后登记"
+        preview = QLineEdit(summary)
+        preview.setReadOnly(True)
+        form.addRow("业务反馈",preview)
         def show_login_url():
             visible = self.kind.currentData() == "login"
             self.login_url.setVisible(visible)
@@ -166,6 +177,8 @@ class VersionDialog(QDialog):
                     fields.insert(index, dict(field, default=login_url))
             spec = dict(code=self.code.text().strip(), version=self.version.text().strip(), kind=kind,
                         description=self.description.text(), change=self.change.text(), fields=fields)
+            if not self.path and "feedback" in (self.info.get("definition") or {}):
+                spec["feedback"] = self.info["definition"]["feedback"]
             local_rules = (self.info.get("definition") or {}).get("local_rules")
             if local_rules:
                 spec["local_rules"] = local_rules

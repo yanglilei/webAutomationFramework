@@ -10,6 +10,9 @@ from src.frame.common.question_bank.base_question_bank import BaseQuestionBankHa
 from src.frame.common.question_bank.fixed_question_bank_handler import FixedQuestionBankHandler
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class AXJXJYExamTaskNode(BaseMCQExamTaskNode):
     teach_course_name: str = ""  # 老师教的课程
@@ -25,7 +28,7 @@ class AXJXJYExamTaskNode(BaseMCQExamTaskNode):
     XKB_ALL_OPTION_LETTERS = "//div[contains(@class, 'clearfix answerBg')]/span"
 
     def set_up(self):
-        if self.user_mode == 1:
+        if self.user_mode == 1 and self.user_manager:
             self.teach_course_name = self.user_manager.get_cell_val(self.username, 2)
         super().set_up()
 
@@ -130,7 +133,12 @@ class AXJXJYExamTaskNode(BaseMCQExamTaskNode):
             score_elem = await self.get_score()
         else:
             score = await score_elem.text_content()
+            # 仅转述平台分数，不推断合格或整个项目完成。
+            value = (score or "").strip().removesuffix("分").strip()
+            if value.replace(".", "", 1).isdigit():
+                self.feedback.progress(f"考试成绩 {value} 分")
             self.logger.info(f"用户【{self.username_showed}】交卷成功！考试分数：{score}")
             # 更新用户表中的考试分数
             if self.user_mode == 1:
-                self.user_manager.update_learning_status(self.username, score)
+                if self.user_manager:
+                    self.user_manager.update_learning_status(self.username, score)

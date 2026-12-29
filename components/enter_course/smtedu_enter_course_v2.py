@@ -12,6 +12,9 @@ from src.frame.common.exceptions import BusinessException
 from src.utils import SMTEduSignUtils, RequestMethod
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
     """
@@ -122,14 +125,14 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
     # 学科信息
     subject_cn_name: str = ""
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 获取第一个未完成的项目
         self.completed_course_urls = []
         self.course_url = ""
 
         self.course_info = self.node_config.get("node_params", {}).get("course_info", {})
         if not self.course_info:
-            return False, "请配置课程信息！"
+            return self.fail("请配置课程信息！")
 
         # 获取用户ID，必须在项目的页面中获取
         user_info = self.get_prev_output().get("user_info", {})
@@ -149,15 +152,15 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
         self.grade_section_cn_name = grade_section.get(teacher_profile.get("teacher_verify_info").get("grade_section", "")).strip()
         self.subject_cn_name = subject_code.get(teacher_profile.get("teacher_verify_info").get("subject_code", "")).strip()
 
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         # 获取当天的日期
         # 格式化 MMDD，月份、日期自动补前导零
         mmdd = date.today().strftime("%m%d")
         course_config = self.course_info.get(mmdd)
         if not course_config:
-            return False, f"未配置{mmdd}的课程！"
+            return self.fail(f"未配置{mmdd}的课程！")
 
         course_urls = []
         if isinstance(course_config, dict):
@@ -175,7 +178,7 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
         # 课程配置为列表，则选择第一个未完成的课程
         if len(course_urls) < 1:
             self.logger.error("未配置课程！")
-            return False, "未配置课程"
+            return self.fail("未配置课程")
 
         # 选择第一个未完成的url列表
         for course_url in course_urls:
@@ -185,7 +188,7 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
 
         if not self.course_url:
             self.logger.info(f"日期：{mmdd}课程已全部完成！")
-            return False, f"日期：{mmdd}课程已全部完成！"
+            return self.finish("未找到可继续学习的专题，请核对列表")
 
         await self.open_in_new_window(self.course_url, timeout=20, wait_until="networkidle")
         self.video_page_window_handler = self.get_current_page()
@@ -193,12 +196,12 @@ class SMTEDUEnterCourseV2(BaseEnterCourseTaskNode):
         self.set_output_data("course_page", self.course_page_window_handler)
         self.set_output_data("user_id", self.user_id)
         # self._trigger_first_content()
-        return True, self.course_name
+        return self.entered(self.course_name)
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         await self.close_other_windows(self.course_page_window_handler)
         self.completed_course_urls.append(self.course_url)
-        return True, ""
+        return self.ready()
 
     async def _get_target_urls(self, course_config: dict):
         return course_config.get(self.grade_section_cn_name, {}).get(self.subject_cn_name, [])

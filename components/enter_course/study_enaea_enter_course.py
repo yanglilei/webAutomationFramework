@@ -14,6 +14,9 @@ from src.frame.base import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass
 class StudyParam:
     inner_username: str = ""
@@ -76,26 +79,26 @@ class StudyEnaeaEnterCourse(BaseEnterCourseTaskNode):
             self.project_info = response_json.get("data")
             self.project_info["business_id"] = self.business_id
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.headers = {}
         self.project_info = {}
         self.project_name = self.node_config.get("node_params", {}).get("project_name", "")
         self.exclude_course_ids = []
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         target_project = await self._get_target_project()
         if not target_project:
             error_desc = f"没找到目标项目【{self.project_name}】" if self.project_name else "没有未完成的项目"
-            return False, error_desc
+            return self.fail(error_desc)
         # 区分新版和旧版项目，新版项目中没有studyUrl参数
         if not target_project[2]:
             self.logger.info("旧版项目")
             project_url = f"https://study.enaea.edu.cn/circleIndexRedirect.do?action=toCircleIndex&circleId={target_project[0]}&ct={int(time.time() * 1000)}"
             await self.open_in_new_window(project_url)
-            status, course_name = await self._enter_first_unfinished_course_study()
-            if not status:
-                return status, course_name
+            result = await self._enter_first_unfinished_course_study()
+            if result.action != "entered":
+                return result
         else:
             # 处理新版逻辑
             self.logger.info("新版项目")
@@ -108,7 +111,7 @@ class StudyEnaeaEnterCourse(BaseEnterCourseTaskNode):
             # 检查20秒，确保self.project_info不为空，避免后续操作依赖为空数据，
             if not await self.wait_for_project_info(timeout=20):
                 self.logger.error("项目信息获取超时！")
-                return False, "项目信息获取超时！"
+                return self.fail("项目信息获取超时！")
 
             # async with self.get_current_page().expect_popup() as popup:
             #     await self.open_in_new_window(project[2])
@@ -116,20 +119,20 @@ class StudyEnaeaEnterCourse(BaseEnterCourseTaskNode):
             #     new_page.on("response", self.handle_response)
             # 在新窗口中打开链接
             # await self.open_in_new_window(project[2])
-            status, course_name = await self._enter_first_unfinished_course_estudy()
-            if not status:
-                return status, course_name
+            result = await self._enter_first_unfinished_course_estudy()
+            if result.action != "entered":
+                return result
 
         self.set_output_data("course_page", self.course_page)
         await self.close_other_windows(self.course_page)
-        return True, course_name
+        return result
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         exclude_course_flag = self.get_prev_output().get("exclude_course_flag", False)
         if exclude_course_flag:
             # TODO 忽略掉当前的课程，则后续遇到该课程不能再进去学习，通常情况下用于处理该课程异常的情况，比如：课程的页面加载失败或者视频加载不出来！导致课程无法学完！
             self.exclude_course_ids.append(self.study_params.course_id)
-        return True, ""
+        return self.ready()
 
     async def _get_target_project(self):
         # 返回目标项目，元素内容：circleId，clusterName，studyUrl
@@ -178,7 +181,7 @@ class StudyEnaeaEnterCourse(BaseEnterCourseTaskNode):
 
         if not target_course:
             self.logger.info("所有课程已完成！")
-            return False, "所有课程已完成！"
+            return self.finish("没有找到待学课程，需核对课程列表")
 
         if "必修课" in target_module["name"]:
             path_name = "requiredCourse"
@@ -191,7 +194,7 @@ class StudyEnaeaEnterCourse(BaseEnterCourseTaskNode):
             self.project_info['business_id'])
         await self.open_in_new_window(course_url_tmpl)
         self.course_page = self.get_current_page()
-        return True, target_course["course_name"]
+        return self.entered(target_course["course_name"])
 
     async def wait_for_project_info(self, timeout=20):
         """
@@ -502,7 +505,7 @@ class StudyEnaeaEnterCourse(BaseEnterCourseTaskNode):
                 break
 
         if not target_item:
-            return False, "所有课程已完成！"
+            return self.finish("没有找到待学课程，需核对课程列表")
 
         # view_button = await self.get_elem_with_wait_by_xpath(10, f"(//div[@class='kc']//a[@class='btnBig2'])[1]")
         btn_view = await self.get_relative_elem_by_xpath(target_item, ".//a[@class='btnBig2']")
@@ -524,9 +527,10 @@ class StudyEnaeaEnterCourse(BaseEnterCourseTaskNode):
                                        type=course_type, exclude_course_ids=self.exclude_course_ids)
         # target_score, finished_score = await self._get_progress_v2(self.study_params.get("inner_username"), self.study_params.get("circle_id"), self.study_params.get("syllabus_id"), self.study_params.get("type"))
         target_score, finished_score = await self._get_progress_v2(f"{base_url}/{href_str}", self.study_params)
-        if finished_score >= target_score:
+        if target_score > 0 and finished_score >= target_score:
             self.logger.info(f"已学完，目标时间：{target_score}，完成时间：{finished_score}！")  # 已学完，达到目标时间：100.0！
-            return False, "已学完"
+            self.feedback.completed("达到目标学时")
+            return self.finish("达到目标学时")
 
         while True:
             course_url, course_name, course_id = await self._get_first_course_info(self.study_params)
@@ -541,8 +545,8 @@ class StudyEnaeaEnterCourse(BaseEnterCourseTaskNode):
                 # 没有课程，可能要选课
                 if not await self._choose_optional_course(circle_id, syllabus_id):
                     self.logger.error("课程时间未满足，且没有可选的课程，人工介入检查！")
-                    return False, "无可学的课程！"
-        return True, course_name
+                    return self.finish("当前无可学课程")
+        return self.entered(course_name)
 
     @retry(retry=retry_if_exception_type((Exception, BusinessException)), stop=stop_after_attempt(3),
            wait=wait_fixed(3))

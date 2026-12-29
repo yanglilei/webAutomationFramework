@@ -42,7 +42,7 @@ def _portable(parameters, codes):
             if ref is not None and ref not in codes:
                 raise ValueError("重登目标不在流程中")
             output[key] = codes.get(ref)
-        elif key in wire.PORTABLE:
+        elif key in wire.PORTABLE | wire.POLICY_SWITCHES:
             field = REGISTRY.get(key)
             output[key] = convert(field, value) if field else value
         else:
@@ -60,6 +60,11 @@ class SubmissionIssues(ValueError):
 def _checked_params(params, codes, location, issues, kind=None, spec=None):
     result = {}
     for key, value in params.items():
+        if kind is None and key in wire.DEVICE_KEYS:
+            continue
+        if kind is None and key in wire.POLICY_SWITCHES:
+            result[key] = convert(REGISTRY.get(key), value)
+            continue
         safe = (re.fullmatch(r"[\w.-]{1,64}", key) and not re.search(
             r"pass|secret|token|cookie|account|user|key|pwd|authorization|密码|账号|密钥", key, re.I))
         label = location + " · " + (key if safe else "未登记字段")
@@ -191,7 +196,7 @@ def _export(dao, root, template_id, client_version, approved):
         body = dict(schema=1, client=client_version, project=row["project_name"],
                     template=template, nodes=nodes, plugins=plugins)
         try:
-            wire.set_schema(body, definitions)
+            wire.set_schema(body, definitions, policy=snapshot.get("execution_policy", False))
             raw = wire.pack(body)
             if approved is not None:
                 return raw
@@ -267,6 +272,10 @@ def _insert(conn, body, root, paths, local, prefix=""):
         (project_id,name,business_type,domain,start_mode,login_interval,is_quit_browser_when_finished,start_node_id)
         VALUES (?,?,?,?,?,?,?,?)""", (project, t["name"], t["business_type"], t["domain"], t["start_mode"],
                                      t["login_interval"], t["is_quit_browser_when_finished"], ids[t["start"]])).lastrowid
+    if body["schema"] == 4:
+        # Retain v4 even when both browser switches inherit. Never put a marker in user parameters.
+        conn.execute("INSERT OR REPLACE INTO tb_user_preference(key,value) VALUES (?,?)",
+                     (f"execution-policy:{template_id}", "4"))
     conn.execute("INSERT INTO tb_task_tmpl_config(task_tmpl_id,task_tmpl_global_config_json) VALUES (?,?)",
                  (template_id, _resolve(t["params"], ids, local, "template")))
     positions = {}

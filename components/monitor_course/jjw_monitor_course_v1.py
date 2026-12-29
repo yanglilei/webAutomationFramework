@@ -8,6 +8,9 @@ from playwright.sync_api import Locator
 from src.frame.base.base_monitor_course_node import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class JJWMonitorCourseV1(BaseMonitorCourseTaskNode):
     """
@@ -27,7 +30,7 @@ class JJWMonitorCourseV1(BaseMonitorCourseTaskNode):
         # 获取所有视频目录和非视频目录
         self.video_contents, self.non_video_contents = await self._get_all_contents()
         if not self.video_contents and not self.non_video_contents:
-            self.terminate("没有获取到目录！")
+            self.end_poll(self.fail("没有获取到目录！"))
             return
 
         is_cur_course_contains_video = True if self.video_contents else False
@@ -69,8 +72,9 @@ class JJWMonitorCourseV1(BaseMonitorCourseTaskNode):
 
             total_time = await self.get_course_total_time()
             learned_time = await self.get_course_learned_time()
-            time_desc = f"{learned_time}/{total_time}分钟" if total_time else f"{learned_time}分钟"
-            self.logger.info(f"【{self.course_name}】已学习：{time_desc}")
+            # 页面显示专题累计时长，不能把它标成当前视频的进度。
+            if message := self.progress_text(learned_time, total_time, unit="minutes", name=self.course_name):
+                self.feedback.progress(message)
 
             # 处理最后一个视频
             if await self.is_video_ended("div.ccH5playerBox video") and await self.is_last_video():
@@ -93,14 +97,17 @@ class JJWMonitorCourseV1(BaseMonitorCourseTaskNode):
 
             total_time = await self.get_course_total_time()
             learned_time = await self.get_course_learned_time()
-            time_desc = f"{learned_time}/{total_time}分钟" if total_time else f"{learned_time}分钟"
-            self.logger.info(f"【{self.course_name}】已学习：{time_desc}")
+            # 页面显示专题累计时长，不能把它标成当前视频的进度。
+            if message := self.progress_text(learned_time, total_time, unit="minutes", name=self.course_name):
+                self.feedback.progress(message)
 
         finished_tips_elem = await self.get_elem_by_xpath("//span[@id='bestMinutesTips']")
         if finished_tips_elem and await finished_tips_elem.is_visible():
             # 课程已学完
             self.logger.info(f"【{self.course_name}】达到最大学习时间，结束学习！")
-            self.terminate("已学完！")
+            self.end_poll(self.switch_course("切换专题"))
+
+        return self.keep_monitoring()
 
     async def get_course_learned_time(self):
         el_learned_time = await self.get_elem_by_xpath("//span[@id='courseStudyMinutesNumber']")

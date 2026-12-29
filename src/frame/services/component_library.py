@@ -103,6 +103,14 @@ def create_archive_folder(base: Path, code: str, version: str, *, local=False) -
 
 
 def register(name, raw, pins, definition, development_path=None, *, local=False):
+    """本机登记新源码时自动写入纯文本标记，组件作者无需填写反馈字段。
+
+    旧声明只做静态解析。导入归档时保留包内定义，不能改变已发布版本的摘要。
+    """
+    from .feedback_contract import declaration
+    feedback = declaration(raw)
+    if feedback is not None or development_path:
+        definition = dict(definition, feedback=feedback or {"mode":"text"})
     pins = sorted(set(pins))
     validate_registration(name, raw, pins, definition, development_path, local=local)
     with db.node_dao.get_db_connection(write=True) as conn:

@@ -12,6 +12,9 @@ from src.frame.common.exceptions import BusinessException
 from src.frame.common.question_bank import FixedQuestionBankHandler
 
 
+from src.frame.base.node_result import Decision
+
+
 class JJWExamHandler:
     def __init__(self, username, web_operator, question_bank: FixedQuestionBankHandler, user_manager, logger):
         self.username = username
@@ -67,7 +70,10 @@ class JJWExamHandler:
                     el_score = await self.web_operator.get_elem_with_wait_by_xpath(10, "//div[@id='showMark']/p")
                     content_ = await el_score.text_content()
                     self.logger.info(f"考试完成，分数：{content_}")
-                    self.user_manager.update_record_by_username(self.username, {5: content_})
+                    if content_ and content_.strip().removesuffix("分").replace(".", "", 1).isdigit():
+                        self.web_operator.feedback.progress(f"考试成绩 {content_.strip().removesuffix('分')} 分")
+                    if self.user_manager:
+                        self.user_manager.update_record_by_username(self.username, {5: content_})
                 break
             else:
                 await btn_next_question.click()
@@ -126,14 +132,14 @@ class HXJYWEnterCourseTaskNode(BasePYNode):
     # 题库处理器
     question_bank_handler: FixedQuestionBankHandler = None
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.excluded_courses = []
         self.chapter_name_list = []
         await self.switch_to_latest_window()
         # 2.处理上一步的输出数据
         self.project_code = self.get_prev_output().get("project_code", "")
         if not self.project_code:
-            return False, "项目编码为空"
+            return self.fail("项目编码为空")
 
         if "hj" in self.project_code and "office/home" not in await self.get_current_url():
             # 跳转到选择项目页面
@@ -157,7 +163,7 @@ class HXJYWEnterCourseTaskNode(BasePYNode):
         question_bank_config = self.node_config.get("node_params", {}).get("exam_2804", "")
         if not question_bank_config:
             self.logger.error("题库配置为空，参数exam_2804不能为空")
-            return False, "题库配置为空"
+            return self.fail("题库配置为空")
         self.question_bank_handler = FixedQuestionBankHandler("exam_2804", question_bank_config)
 
         # 等待页面加载完成
@@ -182,7 +188,8 @@ class HXJYWEnterCourseTaskNode(BasePYNode):
             # 学习通过了，无需学习
             self.logger.info(f"考试成绩已经合格了，准备退出")
             # self.do_after_finished_all_courses()
-            return False, f"公需课考试已合格！"
+            self.feedback.completed(f"公需课考试已合格！")
+            return self.finish(f"公需课考试已合格！")
         else:
             # 处理完善个人信息的弹窗
             await self._handle_complete_info_tips()
@@ -192,28 +199,27 @@ class HXJYWEnterCourseTaskNode(BasePYNode):
             # self._handle_choose_course()
             # 判断课程类型
             # self._init_course_type()
-            return True, ""
+            return self.ready()
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         # 登录后执行的操作！
-        status, desc = await self.prepare_before_first_enter_course()
-        if not status:
-            self.user_manager.update_record_by_username(self.username, {3: desc})
-            error_msg = f"进入课程失败：{desc}"
-            self.logger.error(error_msg)
-            return False
+        prepared = await self.prepare_before_first_enter_course()
+        if prepared.action != "continue":
+            return prepared
 
         # 1.进入考试
         status, desc = await self.enter_exam()
         if not status:
-            self.user_manager.update_record_by_username(self.username, {3: desc})
+            if self.user_manager:
+                self.user_manager.update_record_by_username(self.username, {3: desc})
             error_msg = f"进入考试失败：{desc}"
             self.logger.error(error_msg)
-            return False
+            return self.fail(error_msg)
         # 2.开始考试
         exam_handler = JJWExamHandler(self.username, self, self.question_bank_handler, self.user_manager, self.logger)
         await exam_handler.do_exam()
         self.logger.info("考试结束！")
+        return self.ready()
 
     async def enter_exam(self) -> Tuple[bool, str]:
         # 获得第一个未读的课程

@@ -11,6 +11,9 @@ from src.frame.base.base_enter_course_node import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class JJJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
     """
@@ -54,18 +57,18 @@ class JJJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
         if skip_course_name and skip_course_name.strip():
             self.skip_plan_list.append(skip_course_name.strip())
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.skip_plan_list = []
         self.excluded_courses = []
         self.workspace_page = self.get_latest_window()
         self.class_name = self.node_config.get("node_params", {}).get("class_name", "")
         self.workspace_url = self.node_config.get("node_params", {}).get("workspace_url", "")
         if not self.workspace_url:
-            return False, "未指定空间地址"
+            return self.fail("未指定空间地址")
         else:
             await self.load_url(self.workspace_url)
             await asyncio.sleep(2)
-        return True, ""
+        return self.ready()
 
     async def _enter_one_plan(self, class_elem: Locator):
         if not await class_elem.is_visible():
@@ -94,7 +97,7 @@ class JJJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
         status, desc = await self._enter_valid_plan(class_id, self.student_id)
         return status, desc
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         # 进入课程
         is_enter_one_plan = False
         iframe = self.switch_to_frame("iframe#frame_content")
@@ -103,7 +106,7 @@ class JJJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
             xpath = "//div[@class='l_tcourse_center h120'][.//dt[contains(text(), '培训')]][.//dd[4][contains(.//text(), '未合格') or contains(.//text()[2], '未合格')]]/preceding-sibling::div[@class='l_tcourse_right fr clearf']//a[contains(@onclick, 'projectPlanListUI')]"
             class_list = await self.get_elems_with_wait_by_xpath(10, xpath, iframe=iframe)
             if not class_list:
-                return False, "所有课程已完成"
+                return self.finish("未找到可继续学习的专题，请核对列表")
 
             for idx, class_elem in enumerate(class_list):
                 if self.excluded_courses and idx in self.excluded_courses:
@@ -125,13 +128,13 @@ class JJJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
             status, desc = await self._enter_one_plan(class_elem)
             if not status:
                 # 跳过，进入下一个班级
-                return status, desc
+                return self.migrated_entry((status, desc), entering=True)
             else:
                 # 进入了一个学习计划中
                 is_enter_one_plan = True
 
         if not is_enter_one_plan:
-            return False, "进入课程失败"
+            return self.fail("进入课程失败")
 
         # 切换窗口
         await self.switch_to_window_by_url_key(self.target_page_url_key)
@@ -148,7 +151,7 @@ class JJJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
                 await self.switch_to_window(self.workspace_page)
                 # 刷新当前页面
                 await self.refresh()
-                return await self.enter_course()
+                return self.migrated_entry((await self.enter_course()), entering=True)
             # 等待跳转
             await asyncio.sleep(2)
             self.course_page = self.get_current_page()
@@ -159,12 +162,12 @@ class JJJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
             self.course_page = self.get_current_page()
             self.set_output_data("course_page", self.course_page)
         else:
-            return False, "未知的课程类型"
+            return self.fail("未知的课程类型")
 
         # time.sleep(2)
-        return True, course_name
+        return self.entered(course_name)
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         """
         一个课程结束后的操作逻辑
         :return: 切换成功返回：(True, 成功)；切换失败返回：(False, 失败原因)
@@ -173,7 +176,7 @@ class JJJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
         await self.switch_to_window(self.workspace_page)
         # 刷新当前页面
         await self.refresh()
-        return True, "切换成功"
+        return self.ready()
 
     async def enter_workspace(self):
         ret = True

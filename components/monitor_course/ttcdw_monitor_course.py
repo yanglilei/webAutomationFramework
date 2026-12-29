@@ -6,6 +6,9 @@ from playwright.async_api import Page
 from src.frame.base import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class TTCDWMonitorCourse(BaseMonitorCourseTaskNode):
     video_page: Page = None
@@ -25,7 +28,7 @@ class TTCDWMonitorCourse(BaseMonitorCourseTaskNode):
         await self._handle_pause()
         if await self.is_video_ended("div#video-Player video"):
             await self._switch_to_next_content()
-            return
+            return self.keep_monitoring()
 
         await self.play_video("div#video-Player video")
 
@@ -33,11 +36,14 @@ class TTCDWMonitorCourse(BaseMonitorCourseTaskNode):
         progress = await current_content.get_attribute("data-progress")
         if progress == "1":
             await self._switch_to_next_content()
-            return
+            return self.keep_monitoring()
         el_content_name = await self.get_relative_elem_by_xpath(current_content, ".//div[@class='videorevision-catalogue-single-name ellipsis']")
         content_name = await el_content_name.text_content() if el_content_name else ""
         played_time, total_time = await self._get_played_time_and_total_time()
-        self.logger.info(f"【{self.course_name}-{content_name}】已播放时间：{played_time}，总时间：{total_time}")
+        if message := self.progress_text(played_time, total_time, name=content_name):
+            self.feedback.progress(message)
+
+        return self.keep_monitoring()
         # if self.poll_count > 0 and self.poll_count % 200 == 0:
         #     # 每隔10分钟刷新一次页面，避免掉线
         #     await self.switch_to_window(self.course_page)
@@ -54,7 +60,7 @@ class TTCDWMonitorCourse(BaseMonitorCourseTaskNode):
             await self.js_click(first_unfinished_video)
         else:
             self.logger.info("课程已结束")
-            self.terminate("课程已结束！")
+            self.end_poll(self.switch_course("课程已结束！"))
 
     async def _handle_pause(self):
         # 判断是否弹出打卡

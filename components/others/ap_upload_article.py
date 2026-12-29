@@ -10,6 +10,9 @@ from src.frame.common.exceptions import BusinessException
 from src.utils import UploadLocalFile
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class APUploadArticle(BasePYNode):
     """
@@ -42,16 +45,17 @@ class APUploadArticle(BasePYNode):
         super().set_up()
         self.upload_file_handle = UploadLocalFile()
 
-    async def execute(self, context: Dict) -> bool:
-        pass
+    async def execute(self, context: Dict) -> "Decision":
+        return await self.prepare_before_first_enter_course()
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # self.main_window_url = "https://office.teacher.com.cn/views/learningViews/myOffice/index.html"
         # await self.open_in_new_window(self.main_window_url)
+        if self.task_config.get("task_tmpl", {}).get("is_quit_browser_when_finished", True):
+            return self.fail("人工提交作业需要设置结束后保留浏览器")
         await self._enter_project()
 
-        await self.wait_for_url_changed(lambda url: "stu/index?projectId=32139" in url)
-
+        await self.wait_for_url_changed(lambda url: "stu/index" in url)
         # 进入实践性作业
         task_elem = await self.get_elem_with_wait_by_xpath(10, "//p[./span[text()='实践性作业']]")
         if task_elem:
@@ -63,28 +67,12 @@ class APUploadArticle(BasePYNode):
             await commit_elem.click()
         else:
             self.logger.error("未找到【去提交】按钮，可能作业已提交了")
-            return False, ""
+            return self.fail("未找到提交入口，请人工确认作业状态")
 
         await self.wait_for_url_changed(lambda url: "/stu/task/commit" in url)
-        # TODO PAUSE BY ZCY
-        content_input_iframe = self.switch_to_frame("//p[contains(text(), '正文内容')]/following-sibling::div//iframe[@class='tox-edit-area__iframe']")
-        input_body = await self.get_elem_with_wait_by_xpath(10, "//body[@id='tinymce']", iframe=content_input_iframe)
-        await input_body.evaluate("(el) => el.innerHTML += '<p>作业见附件！</p>'")
-        btn_upload = await self.get_elem_with_wait_by_xpath(10, "//div[@class='add_file']")
-        if btn_upload:
-            await btn_upload.click()
-            await asyncio.sleep(2)
+        return self.finish("已打开实践作业页面，附件和提交请人工核验处理")
 
-            self.upload_file_handle.select_file()
-        else:
-            self.logger.error("未找到【上传作业】按钮")
-
-
-        btn_commit = await self.get_elem_with_wait_by_xpath(10, "//div[text()='提交']")
-        await btn_commit.click()
-        return True
-
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # 排除掉这个课程
         self.excluded_courses.append(self.course_name)
         if btn_go_back := await self.get_elem_by_css("div.goback_href"):
@@ -100,14 +88,14 @@ class APUploadArticle(BasePYNode):
             await self.close_latest_window()
             await self.switch_to_window_by_url_key(self.main_window_url)
             await self.refresh()
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         # 获得第一个未读的课程
         course = await self._get_pub_first_course()
         if not course:
             self.logger.info("用户【%s】没有未学习的课程，准备退出" % self.username_showed)
-            return False, f"{self.course_type.split('|')[0]}已学完"
+            return self.finish("未找到待处理课程")
         # 展开章节，让课程元素可见
         if not await course.is_visible():
             try:
@@ -137,7 +125,7 @@ class APUploadArticle(BasePYNode):
             await self.js_click(course)
         except:
             self.logger.exception(f"用户【{self.username_showed}】点击进入课程【{course_name}】失败")
-            return False, "点击进入课程失败"
+            return self.fail("点击进入课程失败")
         else:
             await asyncio.sleep(2)
             await self.switch_to_latest_window()
@@ -147,7 +135,7 @@ class APUploadArticle(BasePYNode):
                 await asyncio.sleep(1)
                 max_retry_count -= 1
                 await self.switch_to_latest_window()
-        return True, course_name
+        return self.entered(course_name)
 
     async def _handle_alert(self, dialog):
         await dialog.accept()

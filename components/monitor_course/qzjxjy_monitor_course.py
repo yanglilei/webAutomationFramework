@@ -6,6 +6,9 @@ from playwright.async_api import Page
 
 from src.frame.base import BaseMonitorCourseTaskNode
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class QZJXJYMonitorCourse(BaseMonitorCourseTaskNode):
     video_page: Page = None
@@ -37,8 +40,8 @@ class QZJXJYMonitorCourse(BaseMonitorCourseTaskNode):
             self.fail_to_get_video_progress_count += 1
 
             if self.fail_to_get_video_progress_count == 10:
-                self.terminate("获取视频进度失败，可能网页卡死！")
-                return
+                self.end_poll(self.fail("获取视频进度失败，可能网页卡死！"))
+                return self.keep_monitoring()
             else:
                 # 刷新页面
                 await self.refresh()
@@ -47,12 +50,13 @@ class QZJXJYMonitorCourse(BaseMonitorCourseTaskNode):
                 # 更新学习的目录名称
                 self.content_name = await self._get_content_name()
         else:
-            self.logger.info(f"【{self.course_name}】-【{self.content_name}】当前视频进度为：{cur_video_progress}")
+            if message := self.progress_text(cur_video_progress, unit="percent"):
+                self.feedback.progress(message)
             # 视频进度达到100%
             if await self._is_cur_course_finished(cur_video_progress):
                 # 课程已结束则切换课程
-                self.terminate("课程已结束！")
-                return
+                self.end_poll(self.switch_course("课程已结束！"))
+                return self.keep_monitoring()
             else:
                 if self.first_cal_time_flag:
                     self.first_cal_time_flag = False
@@ -70,8 +74,10 @@ class QZJXJYMonitorCourse(BaseMonitorCourseTaskNode):
                             if first_unfinished_content:
                                 await self.js_click(first_unfinished_content)
                             else:
-                                self.terminate("课程已结束！")
-                                return
+                                self.end_poll(self.switch_course("课程已结束！"))
+                                return self.keep_monitoring()
+
+        return self.keep_monitoring()
 
     async def _handle_pause(self):
         play_btn = await self.is_elem_visible_by_xpath("//button[@class='vjs-big-play-button']")

@@ -10,6 +10,9 @@ from src.frame.base import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class TeacherEDUEnterCourse(BaseEnterCourseTaskNode):
     """
@@ -33,7 +36,7 @@ class TeacherEDUEnterCourse(BaseEnterCourseTaskNode):
                        "visitorid": request.headers.get("visitorid"),
                        "referer": request.headers.get("referer")}
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.course_list_page = None
 
         self.get_current_page().on("response", self.handle_response)
@@ -42,30 +45,30 @@ class TeacherEDUEnterCourse(BaseEnterCourseTaskNode):
         project_id = self.node_config.get("node_params", {}).get("project_id", "")
         status, desc = await self._enter_project(project_id)
         if not status:
-            return False, desc
+            return self.fail(desc)
 
         self.course_list_page = self.get_current_page()
         # 点击课程学习
         xpath = "//p[contains(@class, 'menu_item')][./span[@title='课程学习']]"
         btn_course_learning = await self.get_elem_with_wait_by_xpath(20, xpath)
         if not btn_course_learning:
-            return False, "未找到课程学习按钮"
+            return self.fail("未找到课程学习按钮")
         await btn_course_learning.click()
         await asyncio.sleep(5)
         self.pt_code = self.get_pt_code(await self.get_current_url())
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
-        status, desc = await self._enter_one_course()
-        if not status:
-            return False, desc
+    async def enter_course(self) -> "Decision":
+        result = await self._enter_one_course()
+        if result.action != "entered":
+            return result
         self.set_output_data("course_page", self.course_page)
-        return True, desc
+        return result
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         await self.switch_to_window(self.course_list_page)
         await self.refresh()
-        return True, ""
+        return self.ready()
 
     async def _enter_project(self, project_id):
         """
@@ -99,7 +102,7 @@ class TeacherEDUEnterCourse(BaseEnterCourseTaskNode):
         """
         btn_enter, course_name = await self._get_first_unread_course()
         if not btn_enter:
-            return False, "所有课程已学完"
+            return self.finish("没有找到待学课程，需核对课程列表")
 
         # await btn_enter.click()
         await self.js_click(btn_enter)
@@ -116,7 +119,7 @@ class TeacherEDUEnterCourse(BaseEnterCourseTaskNode):
                     # 有时候会遇到点击继续观看时，无法观看那个课程的情况（说明该课程已经被取消了），则再次获取新的课程，学习新课程。
                     btn_enter, course_name = await self._get_first_unread_course()
                     if not btn_enter:
-                        return False, "所有课程已学完"
+                        return self.finish("没有找到待学课程，需核对课程列表")
                     else:
                         await btn_enter.click()
                 else:  # 打开了新窗口，进入到新窗口中去结束课程
@@ -129,7 +132,7 @@ class TeacherEDUEnterCourse(BaseEnterCourseTaskNode):
                     await self.refresh()
                     btn_enter, course_name = await self._get_first_unread_course()
                     if not btn_enter:
-                        return False, "所有课程已学完"
+                        return self.finish("没有找到待学课程，需核对课程列表")
                     else:
                         await btn_enter.click()
 
@@ -138,11 +141,11 @@ class TeacherEDUEnterCourse(BaseEnterCourseTaskNode):
             # 打开新课程页面失败
             # TODO 后期考虑是否加入重试机制
             self.logger.error(f"打开新课程页面失败：【{course_name}】")
-            return False, "打开新课程页面失败"
+            return self.fail("打开新课程页面失败")
         else:
             self.course_page = pages[0]
 
-        return True, course_name
+        return self.entered(course_name)
 
     async def _wait_for_open_new_pages(self, wait_time: int, url_key: str) -> list:
         """

@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from openpyxl import Workbook
@@ -254,7 +254,8 @@ def test_open_batch_locates_unique_id_and_returns_to_previous_filters(batch_mode
     nav.addItems(["配置中心", "运行中心"])
     nav.setCurrentRow(0)
     nav.currentRowChanged.connect(stack.setCurrentIndex)
-    running.running_center_widget = SimpleNamespace(tab_execute_task=SimpleNamespace(
+    outer = Mock()
+    running.running_center_widget = SimpleNamespace(tab_widget=outer, tab_execute_task=SimpleNamespace(
         tab_widget=pages, semi_automation_task_page=batch_page))
     window = SimpleNamespace(nav_list=nav, stacked_widget=stack, running_center_page=running)
 
@@ -271,6 +272,7 @@ def test_open_batch_locates_unique_id_and_returns_to_previous_filters(batch_mode
             assert set(table.get_selected_ids()) == {target_id, other_id}
 
             MainWindow.open_task_batch(window, target_id)
+            outer.setCurrentWidget.assert_called_with(running.running_center_widget.tab_execute_task)
             app.processEvents()
             assert stack.currentWidget() is running
             assert pages.currentWidget() is batch_page

@@ -1,5 +1,6 @@
 """CRM connection and managed operation status."""
 import socket
+import time
 from pathlib import Path
 
 from PyQt5.QtCore import QLockFile, QTimer, Qt, pyqtSignal
@@ -202,6 +203,13 @@ class CrmConnectionPage(QWidget):
             title = template.get("display_name") or labels.get(template["operation"], template["key"])
             if run.assignment.get("template_name"):
                 title = f"{run.assignment['template_name']} V{run.assignment['template_version']}"
+            held = getattr(run, "observation", {}).get("held")
+            if held and not run.finished.is_set() and not run.stop_requested.is_set():
+                minutes = int((time.monotonic() - run.held_since) / 60)
+                outcome = "成功" if held == "success" else "失败"
+                status = f"{outcome} · 保留窗口 {minutes} 分钟"
+                if minutes >= 30:
+                    status += " · 使用完请关闭窗口"
             rows.append((title, f"CRM #{run.assignment['task_id']}", status, "等待回传" if run.finished.is_set() else getattr(run, "node_progress", "准备中")))
         for run in local:
             status = "已结束" if run.finished.is_set() else ("暂停中" if run.pause_requested.is_set()

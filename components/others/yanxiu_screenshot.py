@@ -11,6 +11,9 @@ from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception
 from src.frame.base import BaseEnterCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class YanxiuScreenShot(BaseEnterCourseTaskNode):
     # 请求头
@@ -40,7 +43,7 @@ class YanxiuScreenShot(BaseEnterCourseTaskNode):
     # 最大时间（分钟）
     max_time: int = 600
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         prev_output = self.get_prev_output()
         self.headers = {
             "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"}
@@ -49,12 +52,12 @@ class YanxiuScreenShot(BaseEnterCourseTaskNode):
         # 获取第一个未完成的项目
         project_name = self.node_config.get("node_params", {}).get("project_name", "")
         if not project_name:
-            return False, "请配置项目名称！"
+            return self.fail("请配置项目名称！")
         xpath = f"//div[@class='home-project-pane'][.//div[@class='project-name' and text()='{project_name}']]//div[@class='btn-group']//button"
 
         btn_enter_project = await self.get_elem_with_wait_by_xpath(10, xpath)
         if not btn_enter_project:
-            return False, "没找到项目！"
+            return self.fail("没找到项目！")
         # 进入课程
         await btn_enter_project.click()
         await self.wait_for_url_changed(re.compile(r"workspace/\d+/"))
@@ -68,12 +71,12 @@ class YanxiuScreenShot(BaseEnterCourseTaskNode):
         # 学科名称
         self.subject_name = self.node_config.get("node_params", {}).get("subject_name")
         if not self.segment_name or not self.subject_name:
-            return False, "请配置参数：segment_name、subject_name"
+            return self.fail("请配置参数：segment_name、subject_name")
 
         # 1.获取年段ID和科目ID
         self.segment_id, self.subject_id = self._filter_segment_subject(self.segment_name, self.subject_name)
         if not self.segment_id or not self.subject_id:
-            return False, "学段名称或学科名称错误！"
+            return self.fail("学段名称或学科名称错误！")
 
         # 2.修改科目
         if not await self._update_user_info(self.project_id, self.segment_id, self.segment_name, self.subject_id,
@@ -96,24 +99,26 @@ class YanxiuScreenShot(BaseEnterCourseTaskNode):
         # 关闭其他窗口
         await self.close_other_windows(self.course_page_window_handle)
 
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         if await self._is_finished(self.modules, self.project_id, self.tool_id, self.segment_id, self.subject_id):
             # 截图
             self.logger.info(f"{self.segment_name}{self.subject_name}-已学完，准备截图！")
             await self._screenshot()
-            return False, f"{self.segment_name}{self.subject_name}-已学完"
+            self.feedback.completed("达到目标时长")
+            return self.finish("达到目标时长")
         else:
             self.logger.info(f"未学完！")
-            return True, ""
+            return self.entered("")
 
     async def _screenshot(self):
         save_dir = self.node_config.get("node_params", {}).get("save_dir")
         file_name = Path(save_dir, f"{self.segment_name}{self.subject_name}", f"{self.username}.png")
         await self.screenshot(file_name)
         self.logger.info(f"截图成功，保存路径：{file_name}")
-        self.user_manager.update_record_by_username(self.username, {5: str(file_name)})
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, {5: str(file_name)})
 
     def _parse_url(self, page_url):
         parsed_url = urlparse(page_url)
@@ -318,7 +323,7 @@ class YanxiuScreenShot(BaseEnterCourseTaskNode):
         else:
             return None
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # # 关闭其他窗口
         # await self.close_other_windows(self.course_page_window_handle)
         # # 刷新页面
@@ -327,4 +332,4 @@ class YanxiuScreenShot(BaseEnterCourseTaskNode):
         # await asyncio.sleep(2)
         await self.switch_to_window(self.course_page_window_handle)
         # time.sleep(2)
-        return True, ""
+        return self.ready()

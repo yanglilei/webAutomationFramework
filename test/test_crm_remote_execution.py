@@ -1,8 +1,10 @@
 """Run an existing platform query plugin against a local page through the real scheduler."""
 import json
+import os
 import shutil
 import time
 from pathlib import Path
+from test.test_component_library import component_app
 
 from PyQt5.QtCore import QCoreApplication
 import pytest
@@ -57,7 +59,7 @@ def prepare_query_template(tmp_path, root, browser, workspace_url=None):
     db.init_database()
     p = db.project_dao.add_one({"name": "本地平台查询", "remark": ""})
     t = db.task_tmpl_dao.add_one(dict(project_id=p, domain="qzzsjy", start_mode=0, name="泉州终身教育分数查询",
-                                     business_type="score", login_interval=0))
+                                     business_type="score", login_interval=0, is_quit_browser_when_finished=1))
     n = db.node_dao.add_one(dict(code="qzzsjy-score", name="成绩查询", type="score",
                                 component_path="components/score/qzzsjy_score.py",
                                 node_params={"workspace_url": workspace_url or workspace.as_uri()}))
@@ -69,9 +71,10 @@ def prepare_query_template(tmp_path, root, browser, workspace_url=None):
                 operation="score", login_methods=["无需登录"])
 
 
-def test_existing_qzzsjy_template_via_remote_batch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy", [False, True])
+def test_existing_qzzsjy_template_via_remote_batch(tmp_path, monkeypatch, policy, component_app):
     root = Path(SysPathUtils.get_root_dir())
-    browser = root / "Chrome/Application/chrome.exe"
+    browser = Path(os.environ.get("MONSTER_SMOKE_BROWSER") or root / "Chrome/Application/chrome.exe")
     if not browser.is_file():
         pytest.skip("需要本机 Chromium 浏览器")
     monkeypatch.setattr(SysPathUtils, "get_root_dir", classmethod(lambda cls: str(tmp_path)))
@@ -79,8 +82,14 @@ def test_existing_qzzsjy_template_via_remote_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(base_db, "DB_FILE_PATH", str(tmp_path / "config.db"))
     app = QCoreApplication.instance() or QCoreApplication([])
     binding = prepare_query_template(tmp_path, root, browser)
+    if policy:
+        db.task_tmpl_config_dao.save_task_tmpl_config(binding["template_id"], {"incognito_mode":False})
     cap, = load_capabilities([binding])
     run = RemoteRun(dict(attempt_id=9876, lease_seconds=90, template=cap, login_method="无需登录"))
+    launches = []
+    if policy:
+        run.assignment.update(login_interval=12, confirm_launch=True)
+        run.on_launch = lambda current: launches.append(current)
     manager = task_manager()
     try:
         start_remote(run, binding, {})
@@ -89,7 +98,15 @@ def test_existing_qzzsjy_template_via_remote_batch(tmp_path, monkeypatch):
             app.processEvents()
             time.sleep(.03)
         assert run.finished.is_set()
-        assert run.result == {"outcome": "success", "stage": "qualified"}
+        assert run.result["outcome"] == "success" and run.result["stage"] is None
+        point = run.result["feedback"]["point"]
+        assert point["status"] == "completed" and point["text"] == "所有班级已合格"
+        assert point["step"] == "qzzsjy-score"
+        with db.get_db_connection() as conn:
+            assert not conn.execute("SELECT 1 FROM tb_latest_feedback").fetchone()
+        assert launches == ([run] if policy else [])
+        if policy:
+            assert not (tmp_path / "user_data").exists()
         with db.get_db_connection() as conn:
             row = conn.execute("SELECT user_info,success_user,fail_user FROM tb_task_batch WHERE batch_no=?",
                                (run.batch_no,)).fetchone()
@@ -166,3 +183,42 @@ def test_managed_runtime_never_advertises_legacy_local_bindings(tmp_path, monkey
     with component.open("a", encoding="utf-8") as output:
         output.write("\n# changed locally\n")
     assert worker.reported_templates(profile) == ([], [], 0)
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_feedback_via_local_batch(tmp_path, monkeypatch, mode, component_app):
+    """真实调度器运行离线页面，不连接 CRM。覆盖无账号、Excel 和文本模式。"""
+    from src.frame.services.batch_service import BatchService
+    from src.frame.services.local_feedback import page
+    root = Path(SysPathUtils.get_root_dir())
+    browser = Path(os.environ.get("MONSTER_SMOKE_BROWSER") or root / "Chrome/Application/chrome.exe")
+    if not browser.is_file():
+        pytest.skip("需要本机 Chromium 浏览器")
+    monkeypatch.setattr(SysPathUtils, "get_root_dir", classmethod(lambda cls: str(tmp_path)))
+    monkeypatch.setattr(SysPathUtils, "get_config_file_dir", classmethod(lambda cls: str(root / "conf")))
+    monkeypatch.setattr(base_db, "DB_FILE_PATH", str(tmp_path / "config.db"))
+    binding = prepare_query_template(tmp_path, root, browser)
+    users = [dict(username="sample-local", password="fake")] if mode else {}
+    if mode == 1:
+        from openpyxl import Workbook
+        from src.frame.services.user_import_service import detect_columns
+        path = tmp_path / "users.xlsx"
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(["账号", "密码"])
+        sheet.append(["sample-local", "fake"])
+        workbook.save(path)
+        users = detect_columns(path, sheet.title)
+        workbook.close()
+    batch_id = BatchService().create(binding["template_id"], mode, users, batch_no="LOCAL1")
+    manager = task_manager()
+    manager.start_ids([batch_id])
+    deadline = time.monotonic() + 30
+    while manager._executors_snapshot() and time.monotonic() < deadline:
+        component_app.processEvents()
+        time.sleep(.03)
+    assert not manager._executors_snapshot()
+    row, = page("LOCAL1")[1]
+    assert row["execution"] == "执行成功" and row["message"] == "所有班级已合格"
+    assert row["account"] != "sample-local"
+    assert row["step"] == "成绩查询" and row["sampled_at"]

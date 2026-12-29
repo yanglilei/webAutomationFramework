@@ -10,22 +10,29 @@ from src.frame.base import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class LNLLEnterCourse(BaseEnterCourseTaskNode):
     excluded_courses: list = field(default_factory=list)
+    _selection_incomplete: bool = False
+    _skipped_unfinished: bool = False
+    _selected_name: str = ""
     video_page_window_handler: Page = None
     course_page_window_handler: Page = None
     net_location: str = ""
     current_course_id: int = ""
     target_course_name: str = ""  # 指定的课程名称
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.excluded_courses = []
+        self._selection_incomplete = False
         self.net_location = self.node_config.get("node_params", {}).get("net_location", "")
         self.target_course_name = self.node_config.get("node_params", {}).get("target_course_name", "")
         if not self.net_location:
             self.logger.error("请配置网络地址！")
-            return False, "请配置网络地址！"
+            return self.fail("请配置网络地址！")
         self.course_page_window_handler = self.get_latest_window()
         await self.switch_to_latest_window()
         btn_enter_study_center: Locator = await self.get_elem_with_wait_by_xpath(4,
@@ -35,22 +42,22 @@ class LNLLEnterCourse(BaseEnterCourseTaskNode):
             await btn_enter_study_center.click()
         else:
             self.logger.error("进入学习中心失败")
-            return False, "进入学习中心失败"
+            return self.fail("进入学习中心失败")
         is_need_choose_course, remaining_course_hours = await self.is_need_choose_course()
         # 检查是否选课了
         if is_need_choose_course:
             # 未选课，开始选课
             await self.choose_courses(remaining_course_hours)
 
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         # 获取未完成的课程
         try:
             unfinished_course_id = await self.get_random_choose_uncompleted_course(self.excluded_courses)
         except Exception:
             self.logger.error("获取未完成的课程失败：网络错误！")
-            return False, "获取未完成的课程失败：网络错误！"
+            return self.fail("获取未完成的课程失败：网络错误！")
         else:
             if unfinished_course_id:
                 # 当前的课程ID
@@ -62,23 +69,35 @@ class LNLLEnterCourse(BaseEnterCourseTaskNode):
                     if "没有找到视频地址" == desc:
                         # 排除掉该课程了，重新进入新的课程
                         self.excluded_courses.append(unfinished_course_id)
-                        return await self.enter_course()
+                        return self.migrated_entry((await self.enter_course()), entering=True)
+                    return self.fail(desc or "打开专题失败")
 
                 self.set_output_data("net_location", self.net_location)
                 self.set_output_data("video_page_window_handler", self.video_page_window_handler)
-                return True, ""
+                return self.entered(self._selected_name)
             else:
+                if getattr(self, "_skipped_unfinished", False):
+                    self.feedback.abnormal("仍有未完成专题，暂时无法打开")
+                    return self.finish("待学专题已跳过，需人工核对")
+                if self._selection_incomplete:
+                    self.feedback.abnormal("指定专题未成功选入，请核对选课结果")
+                    return self.finish("选课不完整")
+                # 仅查询到空列表可能是账号尚未选课，需有已完成学时佐证。
+                completed_hours = await self.get_all_completed_hours()
+                if not completed_hours > 0:
+                    return self.finish("没有待学专题，尚未确认已完成学时")
                 self.logger.info("没有未完成的课程，退出学习！")
-                return False, "没有未完成的课程，退出学习！"
+                self.feedback.completed("所选专题全部学完")
+                return self.finish("所选专题全部学完")
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         if not self.get_prev_output().get("restart_course", False):  # 重启课程，则不排除课程
             self.excluded_courses.append(self.current_course_id)
         # 关闭当前页面，刷新课程页面
         await self.close_window(self.video_page_window_handler)
         await self.switch_to_window(self.course_page_window_handler)
         await self.refresh()
-        return True, ""
+        return self.ready()
 
     async def choose_courses(self, remaining_course_hours: float):
         # 获取所有的课程分类
@@ -88,6 +107,7 @@ class LNLLEnterCourse(BaseEnterCourseTaskNode):
             for target_course_name in target_course_names:
                 course = await self._search_course_by_name(target_course_name)
                 if not course:
+                    self._selection_incomplete = True
                     self.logger.error(f"【{target_course_name}】课程不存在！")
                     await asyncio.sleep(0.5)
                     continue
@@ -100,6 +120,7 @@ class LNLLEnterCourse(BaseEnterCourseTaskNode):
                     if status:
                         self.logger.info(f"【{target_course_name}】选课成功！")
                     else:
+                        self._selection_incomplete = True
                         self.logger.info(f"【{target_course_name}】选课失败，原因：{msg}！")
                 elif course['learning_progress'] == "100":
                     self.logger.info(f"【{target_course_name}】之前已经学完！")
@@ -326,9 +347,14 @@ class LNLLEnterCourse(BaseEnterCourseTaskNode):
                 raise BusinessException(f"获取未完成的课程失败，原因：{response_obj['message']}")
             else:
                 courses = response_obj["data"]["courses"]
-                course_ids = [course["id"] for course in courses if
-                              not excluded_courses or course["id"] not in excluded_courses]
-                return None if len(course_ids) <= 0 else course_ids[random.randint(0, len(course_ids) - 1)]
+                # 排除打不开的专题后列表为空，不能据此宣布学习完成。
+                if not isinstance(courses, list) or any(not c.get("id") for c in courses):
+                    raise BusinessException("未完成专题列表格式异常")
+                candidates = [c for c in courses if c["id"] not in (excluded_courses or [])]
+                self._skipped_unfinished = bool(courses) and not candidates
+                selected = random.choice(candidates) if candidates else {}
+                self._selected_name = selected.get("course_name") or ""
+                return selected.get("id")
 
     async def enter_course_detail_page_and_start_learn(self, course_id: int):
         url = f"https://{self.net_location}/pc/index.html#/course_detail?id={course_id}&typeInfo=1"
@@ -336,30 +362,33 @@ class LNLLEnterCourse(BaseEnterCourseTaskNode):
         max_retry_count = 5
         while max_retry_count > 0:
             btn_start_learn = await self.get_elem_with_wait_by_xpath(10, "//div[@class='select_course']")
-            if btn_start_learn:
-                try:
-                    await btn_start_learn.click()
-                    # await self.js_click(btn_start_learn)
-                except Exception:
-                    self.logger.exception("点击“开始学习”按钮失败")
-                    raise BusinessException("点击“开始学习”按钮失败")
-                else:
-                    # await asyncio.sleep(2)
-                    if await self.judge_video_page_load_complete():
-                        window_handlers = await self.get_windows_by_url_key("video_detail")
-                        self.video_page_window_handler = window_handlers[0]
-                        await self.switch_to_window(self.video_page_window_handler)
-                        alert_info_elem = await self.get_elem_with_wait_by_xpath(5, "//div[@role='alert']//p")
-                        if alert_info_elem and "没有找到视频地址" in await alert_info_elem.text_content():
-                            await self.close_other_windows(self.course_page_window_handler)
-                            return False, "没有找到视频地址"
-                        else:
-                            break
+            if not btn_start_learn:
+                # 按钮一直不存在时同样消耗重试次数，避免无限等待。
+                max_retry_count -= 1
+                continue
+            try:
+                await btn_start_learn.click()
+                # await self.js_click(btn_start_learn)
+            except Exception:
+                self.logger.exception("点击“开始学习”按钮失败")
+                raise BusinessException("点击“开始学习”按钮失败")
+            else:
+                # await asyncio.sleep(2)
+                if await self.judge_video_page_load_complete():
+                    window_handlers = await self.get_windows_by_url_key("video_detail")
+                    self.video_page_window_handler = window_handlers[0]
+                    await self.switch_to_window(self.video_page_window_handler)
+                    alert_info_elem = await self.get_elem_with_wait_by_xpath(5, "//div[@role='alert']//p")
+                    if alert_info_elem and "没有找到视频地址" in await alert_info_elem.text_content():
+                        await self.close_other_windows(self.course_page_window_handler)
+                        return False, "没有找到视频地址"
                     else:
-                        self.logger.info("加载视频页面失败，尝试刷新，重新加载！")
-                        max_retry_count -= 1
-                        await self.refresh()
-                        await asyncio.sleep(random.uniform(1, 3))
+                        break
+                else:
+                    self.logger.info("加载视频页面失败，尝试刷新，重新加载！")
+                    max_retry_count -= 1
+                    await self.refresh()
+                    await asyncio.sleep(random.uniform(1, 3))
         else:
             # 刷新5次后，还未进入视频页面
             self.logger.error("加载视频页面失败，重试5次后退出学习！")

@@ -1,4 +1,5 @@
 import asyncio
+import os
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -6,6 +7,9 @@ from typing import Optional
 from playwright.async_api import Locator, Page
 
 from src.frame.base import BaseMonitorCourseTaskNode
+
+
+from src.frame.base.node_result import Decision
 
 
 class CourseStatus(Enum):
@@ -26,6 +30,8 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
 
     async def single_poll_monitor(self):
         await self.monitor_learning_status()
+
+        return self.keep_monitoring()
 
     async def monitor_learning_status(self):
         await self.handle_pause()
@@ -77,7 +83,8 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
                 if not self.content_name:
                     # 目录名称为空的话则，重新获取目录名称
                     self.content_name = await self._get_content_name()
-                self.logger.info("【%s】总共%s，已学习%s" % (self.content_name, total_time, played_time))
+                if message := self.progress_text(played_time, total_time):
+                    self.feedback.progress(message)
 
         else:
             # 文件
@@ -203,8 +210,13 @@ class YanxiuMonitorCourse(BaseMonitorCourseTaskNode):
 
     async def _request_answer(self, question_html, wrong_answer=""):
         url = "https://j7p33zdfmw.coze.site/run"
+        # 凭据仅由本机进程读取，不写入组件包、模板、日志或反馈。
+        token = os.environ.get("MONSTER_YANXIU_TOKEN", "").strip()
+        if not token:
+            raise RuntimeError("未配置研修网服务凭据，请检查本机设置")
+        bearer_value = f"Bearer {token}"
         headers = {
-            "Authorization": "Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6ImY3NTBlMmYxLWQyN2MtNGIxMC05NzRjLWM2NDczYWJlYzk3ZiJ9.eyJpc3MiOiJodHRwczovL2FwaS5jb3plLmNuIiwiYXVkIjpbIlVXTzM2VFI5c2NWVno1aVI3a0xTSlN3QldNYkdEQnI2Il0sImV4cCI6ODIxMDI2Njg3Njc5OSwiaWF0IjoxNzg3MzIxMzc3LCJzdWIiOiJzcGlmZmU6Ly9hcGkuY296ZS5jbi93b3JrbG9hZF9pZGVudGl0eS9pZDo3Njc2NDg1MjUyMzUyNTczNTAzIiwic3JjIjoiaW5ib3VuZF9hdXRoX2FjY2Vzc190b2tlbl9pZDo3Njc2NDg2ODYyODM5NDgwMzYwIn0.XC4GVCdSgMiHNIPTeJUTvnIDOYYDdFxCMhUFNKZ1MhBm33crOIT8QW-17v13ZOxPRM-ZNVmaU3Lc4dKTgN_IrMPepsFIwPYm7BIr6AlKdWqW-MhhpkrFGeW3CW_OHUpRW2di3-QIT1qrV29GHfTVk0UKtUv4eyJdn-_AhkZy9Je0b5F8b6n8XoB3Xw8qyVk8nTLjq6O5yWkkHUATtq8yJbAWDR8mNuxib6YLcdtxzagGHaL0rbnLdPJXqDXB_6lTSiPtl1qFcOWFNAn6JNb9S-1Bmh_Ug6Of7IEzy8Gf9xQuUpRDtLcrlBKwZkS8n94CyfdBowK73Wu6o7lK0reEkg",
+            "Authorization": bearer_value,
             "Content-Type": "application/json",
         }
         response = await self.context.request.post(url, headers=headers, data={
@@ -247,7 +259,7 @@ return progress != null ? progress.style['stroke-dashoffset'] : 'xxpx';}""" % "d
     async def do_after_finished_current_course(self):
         # 关闭当前学习窗口
         await self.close_window(self.learn_course_window_handle)
-        self.terminate("已学完！")
+        self.end_poll(self.switch_course("切换专题"))
 
     async def _is_cur_content_finished(self):
         ret = False

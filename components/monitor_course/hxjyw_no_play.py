@@ -5,6 +5,9 @@ from typing import Dict, Any
 from src.frame.base.base_monitor_course_node import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class HXJYWNoPlay(BaseMonitorCourseTaskNode):
     """
@@ -24,8 +27,8 @@ class HXJYWNoPlay(BaseMonitorCourseTaskNode):
     async def single_poll_monitor(self):
         if await self._is_current_course_finished():
             # 课程结束
-            self.terminate("已学完！")
-            return
+            self.end_poll(self.switch_course("切换专题"))
+            return self.keep_monitoring()
 
         # 处理弹窗大问题，各种弹窗！
         await self._handle_content_pause_tips()
@@ -41,9 +44,12 @@ class HXJYWNoPlay(BaseMonitorCourseTaskNode):
 
         total_time_elem = await self.get_elem_with_wait_by_xpath(3, "//span[@id='courseStudyBestMinutesNumber']")
         learned_time_elem = await self.get_elem_with_wait_by_xpath(3, "//span[@id='courseStudyMinutesNumber']")
-        if total_time_elem and learned_time_elem:
-            self.logger.info(
-                f"【{self.course_name}】总时间：{await total_time_elem.text_content()}分钟，已学习时间：{await learned_time_elem.text_content()}分钟")
+        learned = await learned_time_elem.text_content() if learned_time_elem else None
+        total = await total_time_elem.text_content() if total_time_elem else None
+        if message := self.progress_text(learned, total, unit="minutes", name=self.course_name):
+            self.feedback.progress(message)
+
+        return self.keep_monitoring()
 
     async def _is_current_course_finished(self):
         finished_tips_elem = await self.get_elem_with_wait_by_xpath(3, "//span[@id='bestMinutesTips']", False)

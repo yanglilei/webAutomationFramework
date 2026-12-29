@@ -56,6 +56,9 @@ class DBManager(BaseDB):
             self._initialized_path = None
             with self.get_db_connection(write=True) as conn:
                 migrate(conn, self.get_init_sql(), self.logger)
+                if not hasattr(self, "database_path"):
+                    from src.frame.services import local_feedback
+                    local_feedback.interval = local_feedback.load_interval(conn)
             self._initialized_path = getattr(self, "database_path", base_db.DB_FILE_PATH)
 
     # 核心跨表业务：合并节点固有参数+任务动态参数

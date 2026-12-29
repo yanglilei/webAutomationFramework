@@ -8,6 +8,9 @@ from playwright.async_api import Page
 from src.frame.base import BaseEnterCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class QZJXJYEnterCourse(BaseEnterCourseTaskNode):
     """
@@ -18,10 +21,10 @@ class QZJXJYEnterCourse(BaseEnterCourseTaskNode):
     video_page: Page = None
     course_page: Page = None
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.class_name = self.node_config.get("node_params", {}).get("class_name", "")
         if not self.class_name:
-            return False, "未获取到班级名称"
+            return self.fail("未获取到班级名称")
         await self.handle_unfinished_tips()
         btn_workspace = await self.get_elem_with_wait_by_xpath(10, "//div[@class='login-after']//div[text()='去学习']")
         # await btn_workspace.click()
@@ -31,11 +34,11 @@ class QZJXJYEnterCourse(BaseEnterCourseTaskNode):
         if btn_enter_course:
             await btn_enter_course.click()
             self.course_page = self.get_current_page()
-            return True, ""
+            return self.ready()
         else:
-            return False, "没找到课程或课程已学完！"
+            return self.fail("没找到课程或课程已学完！")
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         first_unfinished_course, course_name = await self.get_first_unfinished_course()
         if first_unfinished_course:
             await first_unfinished_course.click()
@@ -52,17 +55,17 @@ class QZJXJYEnterCourse(BaseEnterCourseTaskNode):
                 self.video_page = video_pages[0]
                 await self.switch_to_window(self.video_page)
                 self.set_output_data("video_page", self.video_page)
-                return True, course_name
+                return self.entered(course_name)
             else:
-                return False, "进入学习页面失败"
+                return self.fail("进入学习页面失败")
         else:
-            return False, "没有未完成的课程"
+            return self.finish("未找到待学课程")
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # await self.close_window(self.video_page)
         await self.close_other_windows(self.course_page)
         await self.refresh()
-        return True, ""
+        return self.ready()
 
     async def get_first_unfinished_course(self):
         xpath = "(//ul[@class='m-detail-list']//li[.//p/span[text()='未合格']])[1]"

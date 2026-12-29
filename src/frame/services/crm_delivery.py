@@ -146,6 +146,7 @@ def remove(profile, row, manager):
             # Batch snapshots own historical paths. Retain them without offering the template.
             conn.execute("UPDATE tb_task_tmpl SET status=2 WHERE id=?", (pk,))
         elif pk:
+            conn.execute("DELETE FROM tb_user_preference WHERE key=?", (f"execution-policy:{pk}",))
             conn.execute("DELETE FROM tb_task_tmpl WHERE id=?", (pk,))
         conn.execute("UPDATE tb_crm_installations SET state='removed' WHERE nonce=?", (nonce,))
         if not batches:

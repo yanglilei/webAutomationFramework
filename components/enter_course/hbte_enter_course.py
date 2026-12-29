@@ -9,6 +9,9 @@ from src.frame.base.base_enter_course_node import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class HBTE2JJWEnterCourseTaskNode(BaseEnterCourseTaskNode):
     """
@@ -39,7 +42,7 @@ class HBTE2JJWEnterCourseTaskNode(BaseEnterCourseTaskNode):
         self.excluded_courses = []
         self.chapter_name_list = []
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # self.main_window_url = "https://office.teacher.com.cn/views/learningViews/myOffice/index.html"
         # await self.open_in_new_window(self.main_window_url)
         await self._enter_project()
@@ -62,7 +65,8 @@ class HBTE2JJWEnterCourseTaskNode(BaseEnterCourseTaskNode):
             # 学习通过了，无需学习
             self.logger.info(f"学习成绩已经合格了，准备退出")
             # self.do_after_finished_all_courses()
-            return False, f"{self.course_type.split('|')[0]}已学完"
+            self.feedback.completed("学习成绩已合格")
+            return self.finish("学习成绩已合格")
         else:
             # 处理完善个人信息的弹窗
             # await self._handle_complete_info_tips()
@@ -72,9 +76,9 @@ class HBTE2JJWEnterCourseTaskNode(BaseEnterCourseTaskNode):
             # self._handle_choose_course()
             # 判断课程类型
             # self._init_course_type()
-            return True, ""
+            return self.ready()
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # 排除掉这个课程
         self.excluded_courses.append(self.course_name)
         if btn_go_back := await self.get_elem_by_css("div.goback_href"):
@@ -90,14 +94,14 @@ class HBTE2JJWEnterCourseTaskNode(BaseEnterCourseTaskNode):
             await self.close_latest_window()
             await self.switch_to_window_by_url_key(self.main_window_url)
             await self.refresh()
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         # 获得第一个未读的课程
         course = await self._get_pub_first_course()
         if not course:
             self.logger.info("用户【%s】没有未学习的课程，准备退出" % self.username_showed)
-            return False, f"{self.course_type.split('|')[0]}已学完"
+            return self.finish("未找到可继续学习的专题，请核对列表")
         # 展开章节，让课程元素可见
         if not await course.is_visible():
             try:
@@ -127,7 +131,7 @@ class HBTE2JJWEnterCourseTaskNode(BaseEnterCourseTaskNode):
             await self.js_click(course)
         except Exception:
             self.logger.exception(f"用户【{self.username_showed}】点击进入课程【{course_name}】失败")
-            return False, "点击进入课程失败"
+            return self.fail("点击进入课程失败")
         else:
             await asyncio.sleep(2)
             await self.switch_to_latest_window()
@@ -137,7 +141,7 @@ class HBTE2JJWEnterCourseTaskNode(BaseEnterCourseTaskNode):
                 await asyncio.sleep(1)
                 max_retry_count -= 1
                 await self.switch_to_latest_window()
-        return True, course_name
+        return self.entered(course_name)
 
     async def _handle_alert(self, dialog):
         await dialog.accept()

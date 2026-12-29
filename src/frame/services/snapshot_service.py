@@ -43,6 +43,9 @@ def capture(conn, template_id, overrides=None, node_overrides=None, *, legacy_gl
             for node in nodes
         },
     }
+    if conn.execute("SELECT 1 FROM tb_user_preference WHERE key=? AND value='4'",
+                    (f"execution-policy:{template_id}",)).fetchone():
+        snapshot["execution_policy"] = True
     return with_overrides(snapshot, overrides, node_overrides)
 
 

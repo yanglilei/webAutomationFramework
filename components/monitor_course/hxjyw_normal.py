@@ -8,6 +8,9 @@ from playwright.sync_api import Locator
 from src.frame.base.base_monitor_course_node import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class HXJYWMonitorCourse(BaseMonitorCourseTaskNode):
     """
@@ -51,7 +54,7 @@ class HXJYWMonitorCourse(BaseMonitorCourseTaskNode):
                 if not total_time:
                     # 没有获取到时间，刷新页面
                     self.logger.info("【%s】没有获取到时间，重启！" % self.content_name)
-                    self.terminate("视频没有获取到时间，需重启！")
+                    self.end_poll(self.fail("视频没有获取到时间，需重启！"))
                 else:
                     # 有可能存在一种情况：播放时间和总时间不相等，但是弹出了课程结束的提示。
                     if await self._handle_content_finished_tips():
@@ -60,7 +63,8 @@ class HXJYWMonitorCourse(BaseMonitorCourseTaskNode):
                     else:
                         await self._handle_pause()
                         # 当前视频未结束
-                        self.logger.info("【%s】总时长%s，已学习%s" % (self.content_name, total_time, played_time))
+                        if message := self.progress_text(played_time, total_time):
+                            self.feedback.progress(message)
         else:
             # 挂机，等时间满足
             learned_time_elem = await self.get_elem_with_wait_by_xpath(3, "//span[@id='courseStudyMinutesNumber']")
@@ -68,10 +72,14 @@ class HXJYWMonitorCourse(BaseMonitorCourseTaskNode):
             if finished_tips_elem and await finished_tips_elem.is_visible():
                 # 课程已学完
                 self.logger.info("【%s】中达到最大学习时间，跳过学习" % self.course_name)
-                self.terminate("已学完！")
+                self.end_poll(self.switch_course("切换专题"))
             else:
                 # 视频都学完了，但是时间未满足！
-                self.logger.info("【%s】（挂），已学习时间：%s分钟" % (self.course_name, await learned_time_elem.text_content()))
+                learned = await learned_time_elem.text_content() if learned_time_elem else None
+                if message := self.progress_text(learned, unit="minutes", name=self.course_name):
+                    self.feedback.progress(message)
+
+        return self.keep_monitoring()
 
     async def _is_current_course_finished(self):
         finished_tips_elem = await self.get_elem_with_wait_by_xpath(3, "//span[@id='bestMinutesTips']", False)

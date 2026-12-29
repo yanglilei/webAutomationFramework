@@ -5,14 +5,17 @@ from typing import Dict
 from src.frame.base.base_task_node import BasePYNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class HXJYWUpdateSubjectTaskNode(BasePYNode):
     """
     河北教师教育网更新学科信息
     """
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         await self._get_subject()
-        return True
+        return self.ready()
 
     async def _handle_alert(self, dialog):
         await dialog.accept()

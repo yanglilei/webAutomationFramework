@@ -5,6 +5,9 @@ from src.frame.base.base_task_node import BasePYNode
 from src.utils import SMTEduSignUtils, RequestMethod
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEduUserInfo(BasePYNode):
     """
@@ -26,7 +29,7 @@ class SMTEduUserInfo(BasePYNode):
     # app_id
     app_id: str = ""
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         # 获取用户签名信息
         self.user_id, self.mac_key, self.access_token, self.app_id = await SMTEduSignUtils.get_user_sign_params(
             self.execute_js)
@@ -47,7 +50,7 @@ class SMTEduUserInfo(BasePYNode):
                                                         {3: name, 4: school_name, 5: grade_section_cn_name,
                                                          6: subject_cn_name})
 
-        return True
+        return self.ready()
 
     async def get_user_info(self):
         # 获取用户信息

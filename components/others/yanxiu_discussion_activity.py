@@ -1,3 +1,4 @@
+import os
 import asyncio
 import random
 import re
@@ -12,6 +13,9 @@ from src.frame.base.base_task_node import BasePYNode
 from src.utils.doc_utils import DocReader
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class YanxiuDiscussionActivityTask(BasePYNode):
     """
@@ -23,9 +27,16 @@ class YanxiuDiscussionActivityTask(BasePYNode):
     happiness_secret_file_content: list = field(default_factory=list)
     ai_support_file_content: list = field(default_factory=list)
 
-    happiness_index_file = Path(f"C:\\Users\\lovel\\Desktop\\自测幸福指数.txt")
-    happiness_secret_file = Path(f"C:\\Users\\lovel\\Desktop\\辨析幸福的秘诀.txt")
-    ai_support_file = Path(f"C:\\Users\\lovel\\Desktop\\AI赋能教育——融合创新与教学转型.txt")
+    # 资源位置按设备配置，不将开发机绝对路径放进组件包。
+    def load_materials(self):
+        root = os.environ.get("MONSTER_YANXIU_RESOURCES", "").strip()
+        if not root:
+            return False
+        folder = Path(root)
+        self.happiness_index_file = folder / "happiness_index.txt"
+        self.happiness_secret_file = folder / "happiness_secret.txt"
+        self.ai_support_file = folder / "ai_support.txt"
+        return all(p.is_file() for p in (self.happiness_index_file, self.happiness_secret_file, self.ai_support_file))
 
     def read_answer_from_question_bank(self):
         self.happiness_index_file_content = []
@@ -42,48 +53,51 @@ class YanxiuDiscussionActivityTask(BasePYNode):
             self.ai_support_file_content = [line.strip() for line in f.readlines()]
 
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 获取第一个未完成的项目
         project_name = self.node_config.get("node_params", {}).get("project_name", "")
         if not project_name:
-            return False, "请配置项目名称！"
+            return self.fail("请配置项目名称！")
         xpath = f"//div[@class='home-project-pane'][.//div[@class='project-name' and text()='{project_name}']]//div[@class='btn-group']//button"
 
         btn_enter_project = await self.get_elem_with_wait_by_xpath(10, xpath)
         if not btn_enter_project:
-            return False, "没找到课程！"
+            return self.fail("没找到课程！")
 
-        self.read_answer_from_question_bank()  # 读取答案
+        if not self.load_materials():
+            return self.fail("本机未配置研修网素材目录或素材文件不完整")
+        self.read_answer_from_question_bank()
         # 进入课程
         await btn_enter_project.click()
         await self.wait_for_url_changed(re.compile(r"workspace/\d+/"))
         tab_my_learning_status = await self.get_elem_with_wait_by_xpath(10, "//li[.//text()='我的学情']")
         if not tab_my_learning_status:
-            return False, "没找到我的学情！"
+            return self.fail("没找到我的学情！")
         await tab_my_learning_status.click()
 
-        return True, "已进入课程！"
+        return self.ready()
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         task_result = ""
-        status, desc = await self.prepare_before_first_enter_course()
-        if not status:
-            self.logger.error(f"用户【{self.username}】进入培训失败！")
-            return False
+        prepared = await self.prepare_before_first_enter_course()
+        if prepared.action != "continue":
+            return prepared
 
         status, desc = await self.enter_activity()
         if not status:
             self.logger.error(f"用户【{self.username}】进入研讨活动失败：{desc}")
-            self.user_manager.update_record_by_username(self.username, {5: desc})
-            return False
+            if self.user_manager:
+                self.user_manager.update_record_by_username(self.username, {5: desc})
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
 
         await asyncio.sleep(2)
         await self.switch_to_window_by_url_key("guide/activity/list")
         self.activity_page_window_handle = self.get_current_page()
         await self._do_activity()
 
-        self.user_manager.update_record_by_username(self.username, {5: "研讨活动已完成！"})
-        return True
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, {5: "研讨活动已完成！"})
+        return self.ready()
 
     async def enter_activity(self):
         xpath = "//div[contains(@class, 'tool-card')][.//div[@class='left'][.//p[contains(text(), '研讨活动') or contains(text(), '研修活动')]]][.//div[@class='right'][number(span[1]) != number(substring-before(substring-after(span[2], '/'), '分')) ]]"

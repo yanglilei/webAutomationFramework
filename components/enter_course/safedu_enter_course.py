@@ -7,11 +7,14 @@ from playwright.async_api import Page
 from src.frame.base.base_enter_course_node import BaseEnterCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SAFEDUEnterCourse(BaseEnterCourseTaskNode):
     course_page_window_handler: Page = None
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 等待跳转到首页
         while True:
             current_url = await self.get_current_url(self.get_latest_window())
@@ -35,7 +38,7 @@ class SAFEDUEnterCourse(BaseEnterCourseTaskNode):
         course_link = await self.get_elem_with_wait_by_css(10, "table#myassess tbody tr:nth-child(1) td:nth-child(1) a", iframe=iframe)
         if not course_link:
             self.logger.error("未找到课程链接")
-            return False, "未找到课程链接"
+            return self.fail("未找到课程链接")
         # 点击后弹出新窗口
         await course_link.click()
         # 等待新窗口打开
@@ -43,13 +46,13 @@ class SAFEDUEnterCourse(BaseEnterCourseTaskNode):
         await self.switch_to_window_by_url_key("SonCourseList")
         self.course_page_window_handler = self.get_current_page()
         await self.close_other_windows(self.course_page_window_handler)
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         first_unfinished_course = await self.get_first_unfinished_course()
         if not first_unfinished_course:
             self.logger.error("未找到未完成课程")
-            return False, "未找到未完成课程"
+            return self.fail("未找到未完成课程")
         # 获取课程名称
         elem = await self.get_relative_elem_by_xpath(first_unfinished_course, "./following-sibling::h5")
         course_name = await elem.text_content()
@@ -59,18 +62,18 @@ class SAFEDUEnterCourse(BaseEnterCourseTaskNode):
             btn_confirm = await self.wait_for_visible_by_xpath(3, "//div[@class='layui-layer-btn']/a")
             if btn_confirm:
                 await btn_confirm.click()
-                return False, "每天只能学2个课时"
+                return self.finish("每天只能学2个课时")
             # 等待打开新窗口
             await asyncio.sleep(2)
             # time.sleep(2)
             # 切换到最新窗口
             await self.switch_to_latest_window()
-            return True, course_name
+            return self.entered(course_name)
         else:
             self.logger.error("未找到未完成课程")
-            return False, "未找到未完成课程"
+            return self.fail("未找到未完成课程")
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         btn_back = await self.get_elem_with_wait_by_xpath(3, "//a[@class='back-btn text-right']")
         await btn_back.click()
         # 刷新页面
@@ -78,7 +81,7 @@ class SAFEDUEnterCourse(BaseEnterCourseTaskNode):
         # 等待页面加载完成
         await asyncio.sleep(2)
         # time.sleep(2)
-        return True, ""
+        return self.ready()
         # 进入课程
         # return self.enter_course()
 

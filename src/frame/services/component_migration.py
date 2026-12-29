@@ -166,6 +166,8 @@ def _archive(root, source, rows, mapping, local_rules, allowed):
     major, minor, patch = max(versions, default=(1, 0, -1))
     spec = dict(code=code, version=f"{major}.{minor}.{patch + 1}", kind=kind,
                 description="从本地节点迁移", change="保留原组件源码", fields=_inferred_fields(source.usages, kind))
+    from .feedback_contract import declaration
+    spec["feedback"] = declaration(raw) or {"mode": "text"}
     if local_rules:
         spec["local_rules"] = sorted(local_rules)
     library.validate_registration(source.path.stem, raw, pins, spec, source.display_name, local=True)

@@ -11,6 +11,9 @@ from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception
 from src.frame.base import BaseEnterCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class YanxiuEnterCourse(BaseEnterCourseTaskNode):
     """
@@ -59,7 +62,7 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
                        "x-dt-clientid": client_id}
             self.headers.update(headers)
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.segment_id = ""
         prev_output = self.get_prev_output()
         self.headers = {
@@ -75,11 +78,11 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
             # 获取第一个未完成的项目
             project_name = self.node_config.get("node_params", {}).get("project_name", "")
             if not project_name:
-                return False, "请配置项目名称！"
+                return self.fail("请配置项目名称！")
             xpath = f"//div[@class='home-project-pane'][.//div[@class='project-name' and text()='{project_name}']]//div[@class='btn-group']//button"
             btn_enter_project = await self.get_elem_with_wait_by_xpath(10, xpath)
             if not btn_enter_project:
-                return False, "没找到课程！"
+                return self.fail("没找到课程！")
             # 进入课程
             await btn_enter_project.click()
 
@@ -90,7 +93,7 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
         # 获取project_id
         self.project_id = self._get_project_id(await self.get_current_url())
         if not self.project_id:
-            return False, "项目ID获取失败！"
+            return self.fail("项目ID获取失败！")
         user_info = await self._get_user_info_in_project(self.project_id)
         self.user_id = user_info.get("userId")
         self.subject_id = user_info.get("subjectId")
@@ -109,12 +112,12 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
             # 最大学习时长
             self.max_time = self.node_config.get("node_params", {}).get("max_time", 600)
             if not self.segment_name or not self.subject_name:
-                return False, "请配置参数：segment_name、subject_name"
+                return self.fail("请配置参数：segment_name、subject_name")
 
             # 1.获取年段ID和科目ID
             self.segment_id, self.subject_id = self._filter_segment_subject(self.segment_name, self.subject_name)
             if not self.segment_id or not self.subject_id:
-                return False, "学段名称或学科名称错误！"
+                return self.fail("学段名称或学科名称错误！")
 
             # 2.修改科目
             if not await self._update_user_info(self.project_id, self.segment_id, self.segment_name, self.subject_id,
@@ -134,9 +137,9 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
             # 关闭其他窗口
             await self.close_other_windows(self.course_page_window_handle)
 
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         if self.need_change_subject:  # 修改科目模式，仅有一个专题
             # 获取项目下的模块信息
             self.modules = await self._get_course_modules(self.project_id, self.tool_id)
@@ -144,11 +147,12 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
             #     return False, "获取模块信息失败！"
             # 利用学习时间来判断和别处不同！一个专题中所有课程的时间总和和配置的时间作比较！
             if await self._is_finished(self.modules, self.project_id, self.tool_id, self.segment_id, self.subject_id):
-                return False, f"{self.segment_name}{self.subject_name}-已学完"
+                self.feedback.completed("达到目标时长")
+                return self.finish("达到目标时长")
         else:  # 普通模式，需要学完多个专题
             unfinished_topics = await self._get_unfinished_topics()
             if not unfinished_topics:
-                return False, "已学完"
+                return self.finish("未找到可继续学习的专题，请核对列表")
 
             # 第一个专题
             self.tool_id, self.stage_id = unfinished_topics[0]
@@ -159,12 +163,12 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
         course_info = await self._get_one_unfinished_course(self.modules, self.project_id, self.tool_id,
                                                             self.segment_id, self.subject_id)
         if not course_info:
-            return False, "已学完"
+            return self.finish("未找到可继续学习的专题，请核对列表")
 
         course_url = self._course_page_url(course_info.get("id"), self.project_id, self.stage_id, self.tool_id,
                                            course_info.get("course_source_id"))
         await self.open_in_new_window(course_url)
-        return True, ""
+        return self.entered("")
 
         # total_score, finished_score = await self._get_topic_score(self.project_id, self.tool_id)
         # if total_score and finished_score >= total_score:
@@ -604,7 +608,7 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
                     course_urls.append((tool_id, stage_id))
         return course_urls
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # # 关闭其他窗口
         # await self.close_other_windows(self.course_page_window_handle)
         # # 刷新页面
@@ -613,4 +617,4 @@ class YanxiuEnterCourse(BaseEnterCourseTaskNode):
         # await asyncio.sleep(2)
         await self.switch_to_window(self.course_page_window_handle)
         # time.sleep(2)
-        return True, ""
+        return self.ready()

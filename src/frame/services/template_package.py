@@ -11,6 +11,8 @@ import re
 from urllib.parse import unquote, urlsplit
 
 
+POLICY_SWITCHES = {"headless_mode", "incognito_mode"}
+DEVICE_KEYS = {"browser_exe_position", "driver_path", "browser_type", "hook_port", "is_selenium_wire"}
 MAX_BYTES = 8 * 1024 * 1024
 VERSION = re.compile(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
 PIN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}==[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,79}")
@@ -115,10 +117,10 @@ def _parameters(params, codes, node_type=None):
 
 
 def validate(body):
-    v3 = isinstance(body, dict) and body.get("schema") == 3
+    v3 = isinstance(body, dict) and body.get("schema") in (3, 4)
     v2 = isinstance(body, dict) and body.get("schema") == 2
     _fields(body, "schema client project template nodes plugins" + (" definitions" if v2 or v3 else ""))
-    _require(type(body["schema"]) is int and body["schema"] in (1, 2, 3), "不支持的模板包版本")
+    _require(type(body["schema"]) is int and body["schema"] in (1, 2, 3, 4), "不支持的模板包版本")
     definitions = body.get("definitions", {})
     _require(isinstance(definitions, dict) and isinstance(body["plugins"], dict) and
              definitions.keys() <= body["plugins"].keys(), "组件定义清单无效")
@@ -139,7 +141,12 @@ def validate(body):
     _require(isinstance(nodes, dict) and 1 <= len(nodes) <= 1000 and isinstance(plugins, dict),
              "节点或插件清单无效")
     _require(isinstance(template["start"], str) and template["start"] in nodes, "起始节点无效")
-    _parameters(template["params"], nodes)
+    params = template["params"]
+    if body["schema"] == 4:
+        _require(isinstance(params, dict) and not DEVICE_KEYS.intersection(params), "模板不能包含设备设置")
+        _require(all(type(params[key]) is bool for key in POLICY_SWITCHES.intersection(params)), "执行策略需要布尔值")
+        params = {k:v for k,v in params.items() if k not in POLICY_SWITCHES}
+    _parameters(params, nodes)
     used = set()
     for code, node in nodes.items():
         _text(code)
@@ -163,6 +170,8 @@ def validate(body):
                             {k:v for k,v in template["params"].items() if k in shared})
         check_component(spec, node["type"], node["defaults"], node["binding"])
         for layer in ("defaults", "binding"):
+            if body["schema"] == 4:
+                _require(isinstance(node[layer], dict) and not DEVICE_KEYS.intersection(node[layer]), "节点不能包含设备设置")
             business_parameters(node[layer], nodes, node["type"], spec)
         effective = {**node["defaults"], **node["binding"]}
         _require(not effective.get("is_support_relogin") or effective.get("relogin_node_id") in nodes,
@@ -349,11 +358,11 @@ def validate_definition(spec, *, local=False):
     rules = spec.get("local_rules") if isinstance(spec, dict) else None
     if isinstance(spec, dict) and "local_rules" in spec:
         _require(local, "仅本机使用的组件版本不能交换或发布")
-        _fields(spec, "code version kind description change fields local_rules")
+        _fields(spec, "code version kind description change fields local_rules" + (" feedback" if "feedback" in spec else ""))
         _require(isinstance(rules, list) and bool(rules) and all(isinstance(rule, str) for rule in rules)
                  and set(rules) <= LOCAL_ARCHIVE_RULES and len(rules) == len(set(rules)), "本机存档校验配置无效")
     else:
-        _fields(spec, "code version kind description change fields")
+        _fields(spec, "code version kind description change fields" + (" feedback" if isinstance(spec, dict) and "feedback" in spec else ""))
         rules = ()
     _require(isinstance(spec["code"], str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", spec["code"]),
              "组件编号须以字母开头，限 64 位字母、数字、点、横线和下划线")
@@ -362,6 +371,9 @@ def validate_definition(spec, *, local=False):
     for name in ("description", "change"):
         _require(isinstance(spec[name], str), "组件说明格式不正确")
         _safe(spec[name])
+    if "feedback" in spec:
+        from .feedback_contract import validate as validate_feedback
+        validate_feedback(spec["feedback"])
     fields = spec["fields"]
     _require(isinstance(fields, list) and len(fields) <= 80 and len(canonical(spec)) <= 65536, "组件定义过大")
     seen = set()
@@ -416,8 +428,12 @@ def component_defaults(spec):
             if "default" in f and (f["key"] != "login_url" or f["default"].strip())}
 
 
-def set_schema(body, definitions):
-    if any(n.get("node_fields") for n in body["nodes"].values()):
+def set_schema(body, definitions, *, policy=False):
+    if policy or POLICY_SWITCHES.intersection(body["template"]["params"]):
+        for node in body["nodes"].values():
+            node.setdefault("node_fields", [])
+        body.update(schema=4, definitions=definitions)
+    elif any(n.get("node_fields") for n in body["nodes"].values()):
         for n in body["nodes"].values():
             n.setdefault("node_fields", [])
         body.update(schema=3, definitions=definitions)
@@ -560,7 +576,7 @@ def read_component(data):
         _fields(meta, "name schema definition identity")
         spec = meta["definition"]
         if spec is not None:
-            _fields(spec, "code version kind description change")
+            _fields(spec, "code version kind description change" + (" feedback" if isinstance(spec, dict) and "feedback" in spec else ""))
             spec["fields"] = fields
         _require(type(meta["schema"]) is int and meta["schema"] == 1 and (spec or fields == []) and meta["identity"] == identity(sha(raw), pins, spec),
                  "组件包校验失败")

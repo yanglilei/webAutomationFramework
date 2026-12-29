@@ -11,17 +11,21 @@ from src.frame.base import BaseLoginTaskNode
 from src.utils import SliderVerifyUtils, SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class FJRCLoginTaskNode(BaseLoginTaskNode):
     target_img_path: str = ""
     background_img_path: str = ""
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         status, desc = await self._do_login()
         real_name = await self.get_user_real_name()
         # 更新用户姓名
-        self.user_manager.update_record_by_username(self.username, {2: real_name})
-        return status, desc
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, {2: real_name})
+        return self.migrated_login((status, desc))
 
     async def _do_login(self) -> Tuple[bool, str]:
         """

@@ -13,6 +13,9 @@ from src.frame.common.exceptions import BusinessException
 from src.utils import SliderVerifyUtils, SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class GDEnterCourse(BaseEnterCourseTaskNode):
     main_window_url: str = ""
@@ -33,14 +36,14 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
     # 滑块验证码的背景图片保存位置
     background_img_path: str = ""
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 滑块验证码的滑块图片保存位置
         self.target_img_path = str(Path(SysPathUtils.get_tmp_file_dir(), self.username + "_2.png"))
         # 滑块验证码的背景图片保存位置
         self.background_img_path = str(Path(SysPathUtils.get_tmp_file_dir(), self.username + "_1.png"))
         self.subject_name = self.node_config.get("node_params", {}).get("subject_name")
         if not self.subject_name:
-            return False, "没有指定专题名称：subject_name"
+            return self.fail("没有指定专题名称：subject_name")
         self.main_window_url = await self.get_current_url()
 
         # 定位课程
@@ -59,14 +62,14 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
             await self.sign_in()
 
         # 进入章节页面
-        return await self.enter_chapters()
+        return self.migrated_entry((await self.enter_chapters()), entering=False)
 
-    async def enter_course(self) -> Tuple[bool, str]:
-        return True, ""
+    async def enter_course(self) -> "Decision":
+        return self.entered("")
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         await self.refresh()
-        return True, ""
+        return self.ready()
 
     async def enter_subject(self):
         course_tab = await self.get_elem_with_wait_by_xpath(20, "//div[@name='课程']", False)
@@ -198,7 +201,7 @@ class GDEnterCourse(BaseEnterCourseTaskNode):
                     pass
         else:
             self.logger.error("在“拓展阅读”页面没有找到“去阅读”的按钮，请人工介入检查，退出学习")
-            self.terminate("页面异常", True)
+            raise BusinessException("拓展阅读页面缺少去阅读按钮")
 
     async def _is_cur_content_contains_video(self):
         ret = False

@@ -283,7 +283,7 @@ class TemplateService:
                         ready.append(row)
             if commit:
                 conn.executemany("DELETE FROM tb_user_preference WHERE key=?",
-                                 [(prefix+str(r["id"]),) for r in ready for prefix in ("favorite:", "recent:")])
+                                 [(prefix+str(r["id"]),) for r in ready for prefix in ("favorite:", "recent:", "execution-policy:")])
                 conn.executemany("DELETE FROM tb_task_tmpl WHERE id=?", [(r["id"],) for r in ready])
         return ready, skipped
 

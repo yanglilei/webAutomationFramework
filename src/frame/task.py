@@ -282,6 +282,8 @@ class Task:
 
                 remote = self.task_config.get("remote_run")
                 if remote:
+                    remote.current_code = current_node.node_config.get("code")
+                    remote.item = getattr(remote,"item",0) + 1
                     remote.node_progress = f"{current_node.node_name} · {current_node._component_version.digest[:10]}"
                     release = getattr(current_node, "_crm_release", None)
                     if release:
@@ -297,17 +299,20 @@ class Task:
                 try:
                     try:
                         node_success = await current_node.execute(self.context)
+                        from src.frame.base.node_result import Decision
+                        if isinstance(node_success, Decision):
+                            node_success = current_node.resolve_decision(node_success)
                     except (SessionExpiredException, LoginElsewhereException) as exc:
                         current_node.pack_result(False, str(exc))
                         current_node.node_result["outcome"] = exc.outcome
                         node_success = False
                     node_result = current_node.get_node_result()
                     outcome = node_result.get("outcome")
-                    reason = node_result.get("error_msg", "")
+                    reason = node_result.get("reason") or node_result.get("error_msg", "")
                 finally:
                     await current_node.clean_up()
                 needs_login = outcome == "relogin_required" or (
-                    not outcome and self._is_need_relogin(node_params, reason)
+                    not remote and outcome in (None,"failed") and self._is_need_relogin(node_params, reason)
                 )
                 prepared, self._prepared_reload = self._prepared_reload, None
                 self._active_node = None
@@ -327,7 +332,9 @@ class Task:
                     if newest is None or newest.generation < new_node._component_version.generation:
                         self._pending_versions[new_node.node_id] = new_node._component_version
 
-                if outcome in ("login_elsewhere", "failed"):
+                if remote and outcome == "login_elsewhere":
+                    remote.observe(remote.current_code, issue="login_elsewhere")
+                if not needs_login and outcome in ("login_elsewhere", "failed"):
                     self.logger.error(f"节点【{node_name}】停止当前用户任务：{reason}")
                     is_success = False
                     break
@@ -362,8 +369,11 @@ class Task:
                         continue
                     is_success = False
                     break
-                if outcome == "finished" or (not outcome and not node_success):
-                    # 旧插件也用 False 表示课程全部完成，保留正常结束语义。
+                if not outcome and not node_success:
+                    self.logger.error("组件未提供明确的结束动作，按失败处理")
+                    is_success = False
+                    break
+                if outcome == "finished":
                     self.logger.info(f"节点【{node_name}】发出结束信号：{reason}")
                     break
                 if outcome not in (None, "continue"):

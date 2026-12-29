@@ -21,6 +21,9 @@ from src.frame.services.user_import_service import UserDataChanged, account_dige
 from src.utils import basic
 
 
+from src.frame.services import local_feedback
+
+
 class TaskBatchExecutor(QThread):
     # 所有任务完成的信号
     one_task_batch_finished = pyqtSignal(int, str)
@@ -36,6 +39,7 @@ class TaskBatchExecutor(QThread):
         self.action_id = task_batches_config[0].get("batch_info").get("action_id")  # 动作ID，每次执行唯一
         self.task_scheduler = TaskScheduler(logger)  # 任务调度器
         self.db = getattr(task_batches_config[0].get("remote_run"), "database", db)  # 数据库管理器
+        self._writers = {}
         self._unfinished_batches = set(self.batch_nos)
         self.releases = {number: BatchRelease() for number in self.batch_nos}
         self.web_driver_manager_holder: Dict[str, WebDriverManager] = {}
@@ -62,7 +66,7 @@ class TaskBatchExecutor(QThread):
         async with AsyncExitStack() as slot_owner:
             status = 2
             try:
-                await release.execute(self._run_batch(config, execution_slot, slot_owner))
+                await release.execute(self._run_with_feedback(config, execution_slot, slot_owner))
             except asyncio.CancelledError:
                 status = 3
                 self.logger.info(f"批次 {number} 已取消")
@@ -80,7 +84,15 @@ class TaskBatchExecutor(QThread):
             manager = self.web_driver_manager_holder.get(number)
             if manager is not None:
                 keep_browser = not config["task_tmpl"].get("is_quit_browser_when_finished", True)
-                if status == 2 and keep_browser and manager.user_driver_map:
+                remote = config.get("remote_run")
+                if keep_browser and manager.user_driver_map and remote and remote.allowed() and status != 3:
+                    contexts = [v["context"] for v in manager.user_driver_map.values()]
+                    if any(c.pages for c in contexts):
+                        remote.hold(status == 2 and bool(getattr(remote, "user_success", False)))
+                        while remote.allowed() and any(c.pages for c in contexts):
+                            await asyncio.sleep(.5)
+                    self._notify_batch_finished(number)
+                elif not remote and status == 2 and keep_browser and manager.user_driver_map:
                     await slot_owner.aclose()
                     self._notify_batch_finished(number)
                     await release.wait_for_request()
@@ -108,12 +120,31 @@ class TaskBatchExecutor(QThread):
 
     CLOSE_TIMEOUT = 10
 
+    async def _run_with_feedback(self, config, execution_slot, slot_owner):
+        # 同时提交的批次仍可能在排队或保留窗口，写入器按批次隔离。
+        if config.get("remote_run") or not config["batch_info"].get("action_id"):
+            return await self._run_batch(config, execution_slot, slot_owner)
+        writer = local_feedback.FeedbackWriter(self.db, self.logger)
+        stopped = asyncio.Event()
+        pending = asyncio.create_task(writer.run(stopped))
+        self._writers[config["batch_info"]["batch_no"]] = writer
+        try:
+            return await self._run_batch(config, execution_slot, slot_owner)
+        finally:
+            stopped.set()
+            await pending
+            self._writers.pop(config["batch_info"]["batch_no"], None)
+
     async def _run_batch(self, config, execution_slot, slot_owner):
         await slot_owner.enter_async_context(execution_slot)
         info = config["batch_info"]
         number = info["batch_no"]
-        self.web_driver_manager_holder[number] = WebDriverManager(self.logger)
+        manager = WebDriverManager(self.logger)
+        self.web_driver_manager_holder[number] = manager
         remote = config.get("remote_run")
+        if remote:
+            manager.remote_identity = getattr(remote, "browser_identity", None)
+            manager.temporary_profile = remote.assignment.get("login_method") != "账号密码"
         users = []
         if remote:
             if not remote.allowed():
@@ -207,12 +238,27 @@ class TaskBatchExecutor(QThread):
             # 创建任务
             task = Task(driver, user_config, task_batch_config, logger, user_manager)
             # 提交任务
+            info = task_batch_config["batch_info"]
+            writer = self._writers.get(info["batch_no"])
+            if writer:
+                label = "无账号任务" if info.get("user_mode") == 0 else basic.mask_username(username)
+                writer.start(task, info, label)
             self.task_scheduler.submit_task(task)
             # 启动任务
+            remote = task_batch_config.get("remote_run")
+            if remote:
+                await remote.gate()
+                callback = getattr(remote, "on_launch", None)
+                if callback:
+                    callback(remote)
             task_success = await self.task_scheduler.start_task(task.task_uuid)
         except Exception as e:
             logger.exception(f"任务执行异常：")
         finally:
+            record = getattr(task, "feedback_record", None)
+            if record:
+                stopped = asyncio.current_task().cancelling() or getattr(task, "_stop_requested", False)
+                record.finish("已停止" if stopped else "执行成功" if task_success else "执行失败")
             # 移除任务
             self.task_scheduler.remove_task(task)
             # TODO 此处需结合UI测试能否在线程中发送信号
@@ -234,11 +280,20 @@ class TaskBatchExecutor(QThread):
             driver = await self._create_driver(username, batch_info.get("batch_no"),
                                                DriverConfigFormatter.format(batch_info.get("global_config")))
             task = Task(driver, (username, ''), task_batch_config, logger)
+            info = task_batch_config["batch_info"]
+            writer = self._writers.get(info["batch_no"])
+            if writer:
+                label = "无账号任务" if info.get("user_mode") == 0 else basic.mask_username(username)
+                writer.start(task, info, label)
             self.task_scheduler.submit_task(task)
             task_success = await self.task_scheduler.start_task(task.task_uuid)
         except Exception as e:
             logger.exception(f"任务执行异常：")
         finally:
+            record = getattr(task, "feedback_record", None)
+            if record:
+                stopped = asyncio.current_task().cancelling() or getattr(task, "_stop_requested", False)
+                record.finish("已停止" if stopped else "执行成功" if task_success else "执行失败")
             # 移除任务
             self.task_scheduler.remove_task(task)
             # 更新任务进度

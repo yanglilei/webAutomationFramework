@@ -10,6 +10,9 @@ from src.frame.base import BaseMonitorCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
     """
@@ -81,7 +84,7 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         if not self.current_page_url.startswith("https://pep.gensee.com") and not self.current_page_url.startswith("https://basic.smartedu.cn/sedu/detail"):
             status, desc = await self._trigger_first_content()
             if not status:
-                self.terminate(desc)
+                self.end_poll(self.fail(desc))
         # self.get_current_page().wait_for_selector("//div[contains(@class, 'module_video')]", state)
 
     async def single_poll_monitor(self):
@@ -93,25 +96,26 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         #     return
         if self.current_page_url.startswith("https://pep.gensee.com"):
             await self._handle_pep_course()
-            return
+            return self.keep_monitoring()
 
         if self.current_page_url.startswith("https://basic.smartedu.cn/sedu/detail"):
             await self._handle_sedu_detail()
-            return
+            return self.keep_monitoring()
 
         if await self.is_current_video_ended():
             self.logger.info("【%s】视频已结束，准备切换到一个目录", self.content_name)
             # 切换到下一个目录
             status, desc = await self._switch_to_next_content()
             if not status:
-                self.terminate(desc)
-            return
+                self.end_poll(self.fail(desc))
+            return self.keep_monitoring()
 
         await self.handle_exercise()
         await self.handle_pause()
         # played_time, total_time = await self.get_video_after_playing(self.get_current_page(), "video.vjs-tech")
         played_time, total_time = await self._get_played_time_and_total_time()
-        self.logger.info(f"【{self.content_name}】进度：{played_time}/{total_time}")
+        if message := self.progress_text(played_time, total_time):
+            self.feedback.progress(message)
         if not played_time or not total_time or played_time == "00:00:00":
             if not self.is_get_time_fail:
                 self.is_get_time_fail = True
@@ -126,11 +130,11 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
                         self.logger.info(f"没有视频，切换到下一个目录！")
                         status, desc = await self._switch_to_next_content()
                         if not status:
-                            self.terminate(desc)
+                            self.end_poll(self.fail(desc))
 
                     self.is_get_time_fail = False
                     self.pre_poll_count = 0
-            return
+            return self.keep_monitoring()
 
         hour, minute, second = played_time.split(":")
         if self.poll_count > 5:  # self.poll_count > 5的作用是延迟计算时间，防止视频时间加载延迟导致播放的时间获取到为00:00:00
@@ -152,7 +156,9 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
                     await self._handle_stuck()
                     self.init_params()
                     # self.terminate("学习时间没有更新！")
-                    return
+                    return self.keep_monitoring()
+
+        return self.keep_monitoring()
 
     async def _handle_pep_course(self):
         """
@@ -177,9 +183,10 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         el_content_name = await self.get_elem_by_css("div.gs-live-in-fo")
         if el_content_name:
             self.content_name = await el_content_name.text_content()
-        self.logger.info(f"【{self.content_name}】播放进度：{play_time}/{total_time}")
+        if message := self.progress_text(play_time, total_time):
+            self.feedback.progress(message)
         if await self.is_video_ended(video_css):
-            self.terminate("视频已学完！")
+            self.end_poll(self.switch_course("视频已学完！"))
 
     async def _handle_sedu_detail(self):
         """
@@ -201,9 +208,10 @@ class SMTEDUMonitorCourseV2(BaseMonitorCourseTaskNode):
         el_content_name = await self.get_elem_by_xpath("//h3[contains(@class, 'module_title')]")
         if el_content_name:
             self.content_name = await el_content_name.text_content()
-        self.logger.info(f"【{self.content_name}】播放进度：{play_time}/{total_time}")
+        if message := self.progress_text(play_time, total_time):
+            self.feedback.progress(message)
         if await self.is_video_ended(video_css):
-            self.terminate("视频已学完！")
+            self.end_poll(self.switch_course("视频已学完！"))
 
     async def _handle_stuck(self):
         # 处理乱跳转，网站有个bug：会突然跳转到其他页面上

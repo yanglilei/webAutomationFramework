@@ -44,6 +44,8 @@ class WebDriverManager:
         self._global_playwright: Optional[Playwright] = None
         self._global_browser: Optional[Browser] = None
         self._opening_drivers = set()
+        self.remote_identity = None
+        self.temporary_profile = False
         self._connected_over_cdp = False
 
     async def create_user_driver(self, username: str, batch_no: str, driver_config: DriverConfig) -> BrowserContext:
@@ -107,8 +109,15 @@ class WebDriverManager:
                 await self._init_global_playwright()
                 # 为每个用户创建独立的持久化目录
                 user_data_root = Path(SysPathUtils.get_root_dir(), "user_data")
-                user_data_dir = user_data_root / f"user_{Md5Utils.encrypt(username)}"
-                user_data_dir.mkdir(parents=True, exist_ok=True)
+                if self.temporary_profile:
+                    # Empty user_data_dir asks Playwright to own a fresh directory for this context.
+                    user_data_dir = ""
+                else:
+                    if self.remote_identity:
+                        user_data_dir = user_data_root / "crm" / driver_config.browser_type / self.remote_identity
+                    else:
+                        user_data_dir = user_data_root / f"user_{Md5Utils.encrypt(username)}"
+                    user_data_dir.mkdir(parents=True, exist_ok=True)
 
                 # 启动持久化浏览器（返回的是BrowserContext类型）
                 bt = self._global_playwright.chromium if driver_config.browser_type == "0" else self._global_playwright.firefox

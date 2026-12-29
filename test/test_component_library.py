@@ -60,7 +60,7 @@ def test_immutable_versions_permissions_and_batch(local, tmp_path):
     version, = library.versions()
     assert version["component_path"] == "components/versions/monitor_sample/1.0.0/component.py"
     info = wire.read_component(library.package(version))
-    assert info["source"].encode() == SOURCE and info["definition"] == SPEC
+    assert info["source"].encode() == SOURCE and info["definition"] == dict(SPEC, feedback={"mode": "text"})
     path.write_bytes(b"# changed")
     assert (tmp_path/version["component_path"]).read_bytes() == SOURCE
     with pytest.raises(ValueError):

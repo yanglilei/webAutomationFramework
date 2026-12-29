@@ -9,41 +9,44 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fi
 from src.frame.base.base_task_node import BasePYNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class TTCDWUserInfo(BasePYNode):
     course_page: Page = None
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 点击项目
         tab_projects = await self.get_elem_with_wait_by_xpath(10,
                                                               "//div[contains(@class, 'sec-menu') and contains(text(), '项目')]")
         if tab_projects:
             await tab_projects.click()
         else:
-            return False, "未找到项目标签"
+            return self.fail("未找到项目标签")
 
         btn_learn = await self.get_elem_with_wait_by_xpath(10,
                                                            "//div[@class='list']/div[contains(@class, 'item')]//a[@class='item_btn']")
         if not btn_learn:
-            return False, "未找到学习按钮"
+            return self.fail("未找到学习按钮")
         await btn_learn.click()
         await asyncio.sleep(2)
         # 打开新窗口
         await self.switch_to_window_by_url_key("uc/myClassroom")
 
         self.course_page = self.get_current_page()
-        return True, ""
+        return self.ready()
 
-    async def execute(self, context: Dict) -> bool:
-        status, msg = await self.prepare_before_first_enter_course()
-        if not status:
-            self.logger.error(f"获取用户信息失败：{msg}")
-            return False
+    async def execute(self, context: Dict) -> "Decision":
+        prepared = await self.prepare_before_first_enter_course()
+        if prepared.action != "continue":
+            return prepared
         cur_url = await self.get_current_url()
         if "editPerfectInfo" in cur_url:
             # https://www.ttcdw.cn/p/uc/myClassroom/1135700489687203840/editPerfectInfo/1135730896421232640?orgId=171864496496529408
             real_name, work_unit, subject_name = await self.get_user_info_in_edit_page()
-            self.user_manager.update_record_by_username(self.username, {2: real_name, 3: work_unit, 4: subject_name})
+            if self.user_manager:
+                self.user_manager.update_record_by_username(self.username, {2: real_name, 3: work_unit, 4: subject_name})
 
             self.logger.error("地址和身份未填写，开始自动填写")
             xpath = "//div[@class='content-title']//span"
@@ -53,27 +56,29 @@ class TTCDWUserInfo(BasePYNode):
                 el_title = await self.get_elem_with_wait_by_xpath(10, xpath)
                 if not el_title:
                     self.logger.error("未找到完善信息标题")
-                    return False
+                    return self.fail(self.node_result.get("error_msg") or "节点执行失败")
 
             if "请准确提交您的信息资料" in await el_title.text_content():  # 需要完善个人信息
                 self.logger.info("需要完善信息，开始完善信息...")
                 status, desc = await self.complete_information()
                 if not status:
                     self.logger.error(f"完善信息失败：{desc}")
-                    return False
+                    return self.fail(self.node_result.get("error_msg") or "节点执行失败")
                 else:
                     self.logger.info("完善信息成功！")
-            return True
+            return self.ready()
         elif "center" in cur_url:
             room_id, class_id, org_id = self.get_three_num_str(await self.get_current_url())
             subject_name = await self.get_subject_name(room_id, class_id)
             real_name, work_unit = await self.get_user_info(room_id)
-            self.user_manager.update_record_by_username(self.username, {2: real_name, 3: work_unit, 4: subject_name})
-            return True
+            if self.user_manager:
+                self.user_manager.update_record_by_username(self.username, {2: real_name, 3: work_unit, 4: subject_name})
+            return self.ready()
         else:
             self.logger.error(f"未知页面：{cur_url}")
-            self.user_manager.update_record_by_username(self.username, {2: "可能未填写手机号码！"})
-            return False
+            if self.user_manager:
+                self.user_manager.update_record_by_username(self.username, {2: "可能未填写手机号码！"})
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
 
     async def wait_text(self, locator_xpath: str, timeout=5):
         error_loc = await self.get_elem_with_wait_by_xpath(10, locator_xpath)

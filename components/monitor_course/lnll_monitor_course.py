@@ -13,6 +13,9 @@ from src.frame.common.exceptions import BusinessException
 from src.utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class LNLLMonitorCourse(BaseMonitorCourseTaskNode):
     # 获取视频播放进度失败的次数
@@ -56,7 +59,7 @@ class LNLLMonitorCourse(BaseMonitorCourseTaskNode):
                 random.randint(0, 100000)) + ".png"))
             self.fail_to_get_video_progress_count += 1
             if self.fail_to_get_video_progress_count == 10:
-                self.terminate("获取视频进度失败，可能网页卡死！", True)
+                self.end_poll(self.fail("获取视频进度失败，可能网页卡死！"))
             else:
                 # 刷新页面
                 await self.refresh()
@@ -65,33 +68,47 @@ class LNLLMonitorCourse(BaseMonitorCourseTaskNode):
                 # 更新学习的目录名称
                 self.content_name = await self._get_content_name()
         else:
-            self.logger.info(f"【{self.content_name}】视频进度：{cur_video_progress}")
-            if await self._is_cur_course_finished(cur_video_progress):
-                self.terminate("课程已结束！")
-                return
+            self.fail_to_get_video_progress_count = 0
+            # 视频位置每轮读取，专题进度只在平台校验时获取。本轮没有就不拼旧值。
+            self._topic_progress = None
+            try:
+                return await self._check_video(cur_video_progress)
+            finally:
+                message = self.progress_text(cur_video_progress)
+                topic = self._topic_progress
+                if topic is not None:
+                    name = " ".join((self.course_name or "专题").split())[:120]
+                    message = f"【{name}】进度 {topic}%" + ("，" + message if message else "")
+                if message:
+                    self.feedback.progress(message)
+        return self.keep_monitoring()
 
-            if self.first_cal_time_flag:
-                self.first_cal_time_flag = False
-                self.pre_video_progress = cur_video_progress
-                # self.cur_video_progress = cur_video_progress
-                self.first_sys_time = int(time.time())
-            else:
-                if int(time.time()) - self.first_sys_time >= 240:
-                    self.first_cal_time_flag = True
-                    # 4分钟检测一次进度是否有更新
-                    if self.pre_video_progress == cur_video_progress:
-                        self.logger.info("卡住超过4分钟，重启页面")
-                        # 重启课程，不排除该课程
-                        self.set_output_data("restart_course", True)
-                        self.terminate("卡住超过4分钟，重启页面！")
-                        return
-
-                    # 检查课程学习进度
-                    is_completed = await self._is_current_course_completed(await self._get_current_course_id())
-                    if is_completed:
-                        # 切换课程
-                        self.terminate("课程已结束！")
-                        return
+    async def _check_video(self, cur_video_progress):
+        if await self._is_cur_course_finished(cur_video_progress):
+            self.end_poll(self.switch_course("课程已结束！"))
+            return self.keep_monitoring()
+        if self.first_cal_time_flag:
+            self.first_cal_time_flag = False
+            self.pre_video_progress = cur_video_progress
+            # self.cur_video_progress = cur_video_progress
+            self.first_sys_time = int(time.time())
+        else:
+            if int(time.time()) - self.first_sys_time >= 240:
+                self.first_cal_time_flag = True
+                # 4分钟检测一次进度是否有更新
+                if self.pre_video_progress == cur_video_progress:
+                    self.logger.info("卡住超过4分钟，重启页面")
+                    # 重启课程，不排除该课程
+                    self.set_output_data("restart_course", True)
+                    self.end_poll(self.switch_course("卡住超过4分钟，重启页面！"))
+                    return self.keep_monitoring()
+                # 检查课程学习进度
+                is_completed = await self._is_current_course_completed(await self._get_current_course_id())
+                if is_completed:
+                    # 切换课程
+                    self.end_poll(self.switch_course("课程已结束！"))
+                    return self.keep_monitoring()
+        return self.keep_monitoring()
 
     async def _handle_pause(self):
         btn_continue_learn = await self.is_elem_visible_by_xpath(
@@ -120,7 +137,7 @@ class LNLLMonitorCourse(BaseMonitorCourseTaskNode):
     async def _is_cur_course_finished(self, cur_video_progress):
         ret = False
         time_segs = cur_video_progress.split("/")
-        if time_segs[0].strip() == time_segs[1].strip() and time_segs[0].strip() != "00:00":
+        if len(time_segs) == 2 and time_segs[0].strip() == time_segs[1].strip() and time_segs[0].strip() != "00:00":
             # 判断课程进度是否为100%
             is_completed = await self._is_current_course_completed(await self._get_current_course_id())
             if not is_completed:
@@ -159,8 +176,14 @@ class LNLLMonitorCourse(BaseMonitorCourseTaskNode):
             if response_obj["code"] != 0:
                 raise BusinessException(f"获取未完成的课程失败，原因：{response_obj['message']}")
             else:
-                progress = response_obj["data"]["course"]["learning_progress"]
-                ret = progress == "100"
+                course = response_obj["data"]["course"]
+                self.course_name = course.get("course_name") or self.course_name
+                progress = course["learning_progress"]
+                value = str(progress).strip().rstrip("%")
+                if not re.fullmatch(r"\d+(?:\.\d+)?", value) or float(value) > 100:
+                    raise BusinessException("专题进度格式错误")
+                self._topic_progress = value
+                ret = float(value) == 100
             return ret
 
     async def _get_current_course_id(self):

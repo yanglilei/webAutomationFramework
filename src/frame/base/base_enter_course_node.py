@@ -1,3 +1,4 @@
+from .node_result import Decision
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import Any, Dict, Tuple
@@ -33,28 +34,20 @@ class BaseEnterCourseTaskNode(BasePYNode):
             # 3.切换课程 or 第一次进入课程
             if self.get_prev_output().get("is_need_switch_course"):
                 # 课程结束后执行操作！
-                status, desc = await self.handle_after_course_finished()
+                prepared = await self.handle_after_course_finished()
             else:
-                # 登录后执行的操作！
-                status, desc = await self.prepare_before_first_enter_course()
-
-            if not status:
-                self.update_learning_status(desc)
-                error_msg = f"进入课程失败：{desc}"
-                self.logger.error(error_msg)
-                self.pack_result(False, error_msg)
-                return False
-            # 4.进入课程
-            status, desc = await self.enter_course()
-            if not status:
-                self.update_learning_status(desc)
-                error_msg = f"进入课程失败：{desc}"
-                self.logger.error(error_msg)
-                self.pack_result(False, error_msg)
-                return False
-
-            # 设置课程名称
-            self.course_name = desc
+                prepared = await self.prepare_before_first_enter_course()
+            for entering in (False, True):
+                raw = await self.enter_course() if entering else prepared
+                if not isinstance(raw, Decision) and not raw[0] and self.node_result.get("outcome") == "finished":
+                    raw = self.finish(raw[1])
+                result = self.migrated_entry(raw, entering)
+                if result.action in ("failed", "finished"):
+                    self.update_learning_status(result.reason)
+                    return self.resolve_decision(result)
+                if result.action != ("entered" if entering else "continue"):
+                    return self.resolve_decision(self.fail("进入课程返回了无效动作"))
+            self.course_name = result.reason
             # 5.正常退出，封装结果
             self.pack_result(course_name=self.course_name)
             # 传递输出数据

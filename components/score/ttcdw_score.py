@@ -10,6 +10,9 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fi
 from src.frame.base.base_task_node import BasePYNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class TTCDWScore(BasePYNode):
     """
@@ -18,7 +21,7 @@ class TTCDWScore(BasePYNode):
 
     course_page: Page = None
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         # 点击项目
         tab_projects = await self.get_elem_with_wait_by_xpath(10,
                                                               "//div[contains(@class, 'sec-menu') and contains(text(), '项目')]")
@@ -26,13 +29,13 @@ class TTCDWScore(BasePYNode):
             await tab_projects.click()
         else:
             self.logger.error("未找到项目标签")
-            return False
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
 
         btn_learn = await self.get_elem_with_wait_by_xpath(10,
                                                            "//div[@class='list']/div[contains(@class, 'item')]//a[@class='item_btn']")
         if not btn_learn:
             self.logger.error("未找到学习按钮")
-            return False
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
 
         await btn_learn.click()
         await asyncio.sleep(2)
@@ -51,7 +54,7 @@ class TTCDWScore(BasePYNode):
 
         await self._request_score(room_id, course_id)
         self.logger.info("获取成绩成功")
-        return True
+        return self.ready()
 
     async def wait_text(self, locator_xpath: str, timeout=5):
         error_loc = await self.get_elem_with_wait_by_xpath(10, locator_xpath)
@@ -75,8 +78,9 @@ class TTCDWScore(BasePYNode):
         t2 = await self.wait_text("(//div[@class='assess-tips']//div[@class='col-1']/span)[2]")
         t3 = await self.wait_text("(//div[@class='assess-tips']//div[@class='col-1']/span)[3]")
         self.logger.info(f"考核要求{t1}分钟，选课时长{t2}分钟，已完成{t3}分钟")
-        self.user_manager.update_record_by_username(self.username,
-                                                    {5: f"要求{t1}分钟", 6: f"选课{t2}分钟", 7: f"已完成{t3}分钟"})
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username,
+                                                        {5: f"要求{t1}分钟", 6: f"选课{t2}分钟", 7: f"已完成{t3}分钟"})
         # return t1, t2, t3
 
     @retry(retry=retry_if_exception_type((Exception)), stop=stop_after_attempt(3),
@@ -92,6 +96,9 @@ class TTCDWScore(BasePYNode):
 
         resp_json = await resp.json()
         segment_study_info = resp_json.get("data").get("studyFile").get("segmentStudyFiles")[0]
+        value = str(segment_study_info.get("totalScore")).strip().removesuffix("分").strip()
+        if value.replace(".", "", 1).isdigit():
+            self.feedback.progress(f"成绩 {value} 分")
         total_score = f"阶段成绩：{segment_study_info.get('totalScore')}"
         offset_cell_count = 3
         item_result = {offset_cell_count + 0: total_score}
@@ -100,4 +107,5 @@ class TTCDWScore(BasePYNode):
             item_result[
                 offset_cell_count + idx + 1] = f"{item.get('itemName')}：已完成{item.get('finish')}{unit}，成绩：{item.get('score')}"
 
-        self.user_manager.update_record_by_username(self.username, item_result)
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, item_result)

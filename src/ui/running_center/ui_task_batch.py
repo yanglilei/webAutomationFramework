@@ -1,6 +1,6 @@
 from typing import List, Tuple, Dict, Callable, Optional
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QInputDialog,
                              QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
@@ -22,6 +22,8 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
     """
     任务批次表
     """
+
+    feedback_requested = pyqtSignal(str)
 
     def __init__(self, run_mode: Optional[int] = None):
         self.run_mode = run_mode
@@ -184,16 +186,30 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
         edit.clicked.connect(lambda: self.configure_selected(duplicate=False))
         sync = QPushButton("预览并同步配置")
         sync.clicked.connect(self.sync_config)
-        return [copy, edit, sync]
+        feedback = QPushButton("查看反馈")
+        feedback.clicked.connect(self.view_feedback)
+        return [copy, edit, sync, feedback]
+
+    def view_feedback(self):
+        rows = self.get_selected_rows()
+        if len(rows) != 1:
+            QMessageBox.information(self, "查看反馈", "请选择一个批次")
+            return
+        self.feedback_requested.emit(rows[0]["batch_no"])
 
     def create_context_menu(self):
         menu = super().create_context_menu()
         self.edit_action.setText("修改任务配置")
+        self.feedback_action = menu.addAction("查看反馈")
         self.copy_action = menu.addAction("复制为新任务")
         return menu
 
     def handle_menu_action(self, action, row):
-        if action == self.copy_action:
+        if action == self.feedback_action:
+            record = self._get_row_data(row)
+            if record:
+                self.feedback_requested.emit(record["batch_no"])
+        elif action == self.copy_action:
             record = self._get_row_data(row)
             if record:
                 self.configure_batch(record["id"], duplicate=True)

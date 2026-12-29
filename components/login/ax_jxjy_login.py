@@ -3,15 +3,18 @@ from typing import Tuple
 from src.frame.base.base_login_node import BaseLoginTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 class AXJXJYLoginTaskNode(BaseLoginTaskNode):
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         ret = True, "登录成功"
         # 找到用户名的输入框
         username_input = await self.get_elem_with_wait_by_xpath(10, "//input[@aria-label='账号为身份证号']")
         if not username_input:
             self.logger.error("用户名输入框的位置超时了[10秒]，请检查网络")
-            return False, "用户名输入框的位置超时了[10秒]"
+            return self.fail("用户名输入框的位置超时了[10秒]")
 
         # 设置用户名
         await username_input.fill(self.username)
@@ -30,4 +33,4 @@ class AXJXJYLoginTaskNode(BaseLoginTaskNode):
             error_tips = await self.wait_for_visible_by_xpath(2, "//div[text()='用户名或密码错误']")
             if error_tips:
                 ret = False, "用户名或密码错误"
-        return ret
+        return self.migrated_login((ret))

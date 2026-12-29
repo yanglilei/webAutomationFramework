@@ -4,6 +4,9 @@ from src.frame.base import BaseMonitorCourseTaskNode
 from src.frame.common.exceptions import LoginElsewhereException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class StudyEnaeaMonitorCourse(BaseMonitorCourseTaskNode):
     """
@@ -35,17 +38,20 @@ class StudyEnaeaMonitorCourse(BaseMonitorCourseTaskNode):
         progress = await self._get_current_content_progress()
         if progress == "100%":
             await self._switch_next_content()
-            return
-        self.logger.info(f"【{self.course_name}】【{content_name}】进度：{progress}")
+            return self.keep_monitoring()
+        if message := self.progress_text(progress, unit="percent", name=content_name):
+            self.feedback.progress(message)
 
         is_error = await self.is_video_load_error()
         if is_error:
             self.logger.error("视频加载错误，跳过该课程！")
-            self.terminate("视频加载错误，跳过该课程！")
+            self.end_poll(self.switch_course("视频加载错误，跳过该专题"))
             self.set_output_data("exclude_course_flag", True)
-            return
+            return self.keep_monitoring()
 
         await self.execute_js(self.speed_up_play_cmd)
+
+        return self.keep_monitoring()
 
     async def _handle_pause(self):
         # 检查学习过程中是否有弹窗等异常信息
@@ -93,7 +99,7 @@ class StudyEnaeaMonitorCourse(BaseMonitorCourseTaskNode):
     async def _switch_next_content(self):
         if not await self._trigger_first_unfinished_content():
             self.logger.warn("课程下的所有内容已学完，切换下一个课程！")
-            self.terminate("切换下一个课程！")
+            self.end_poll(self.switch_course("切换下一个课程！"))
             return
 
     async def _trigger_first_unfinished_content(self):

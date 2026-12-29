@@ -3,6 +3,9 @@ import asyncio
 from src.frame.base import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 class PEPMonitorCourse(BaseMonitorCourseTaskNode):
 
     async def prepare_before_poll_monitor_course(self):
@@ -34,7 +37,8 @@ class PEPMonitorCourse(BaseMonitorCourseTaskNode):
             """)
             played_time = self.format_video_time(played_str) if played_str else played_str
             total_time = self.format_video_time(total_str) if total_str else total_str
-            self.logger.info(f"【{course_name}】{played_time}/{total_time}")
+            if message := self.progress_text(played_time, total_time, name=course_name):
+                self.feedback.progress(message)
             # 出现视频结束的按钮
             btn_play_stop = await self.get_elem_by_xpath("//button[@class='stop-reporting-btn']")
             if (played_time == total_time and played_time != "00:00:00") or (btn_play_stop and await btn_play_stop.is_visible()):
@@ -51,4 +55,5 @@ class PEPMonitorCourse(BaseMonitorCourseTaskNode):
                 await self.js_click(btn_play)
 
         if all(course_finished_status):
-            self.terminate("今日所有课程已学完！")
+            self.end_poll(self.switch_course("切换专题"))
+        return self.keep_monitoring()

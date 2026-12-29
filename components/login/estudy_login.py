@@ -13,6 +13,9 @@ from src.utils.slider_verify_utils import SliderVerifyUtils
 from src.utils.sys_path_utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEDULogin(BaseLoginTaskNode):
     """
@@ -69,7 +72,7 @@ class SMTEDULogin(BaseLoginTaskNode):
 
     default_login_url = "https://estudy.enaea.edu.cn/login"
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         self.headers = {}
         self.all_projects = {}
         # 拦截接口，获取项目信息
@@ -78,11 +81,11 @@ class SMTEDULogin(BaseLoginTaskNode):
         # 检查20秒，确保self.project_info不为空，避免后续操作依赖为空数据，
         if status and not await self.wait_for_project_info(timeout=20):
             self.logger.error("项目信息获取超时！")
-            return False, "项目信息获取超时！"
+            return self.fail("项目信息获取超时！")
         # is_get_user_info = self.node_config.get("node_params", {}).get("is_update_user_info", False)
         # if is_get_user_info:
         #     self.user_manager.update_record_by_username(self.username, {2: self.user_info.get("real_name"), 3: self.user_info.get("school")})
-        return status, desc
+        return self.migrated_login((status, desc))
 
     async def _start_login(self):
         ret = True, "登录成功"

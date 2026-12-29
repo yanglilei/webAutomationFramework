@@ -17,6 +17,9 @@ from src.frame.base import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class BETTEnterCourse(BaseEnterCourseTaskNode):
     project_id: str = ""
@@ -24,7 +27,7 @@ class BETTEnterCourse(BaseEnterCourseTaskNode):
     excluded_courses: list[str] = field(default_factory=list)
     project_page: Page = None
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         project_name = self.node_config.get("node_params", {}).get("project_name", "")
         await self._enter_project(project_name)
 
@@ -37,9 +40,9 @@ class BETTEnterCourse(BaseEnterCourseTaskNode):
         # 获取url中的prjId
         self.project_id = self._get_param_val(await self.get_current_url())
         await self.close_other_windows(self.project_page)
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         await self.switch_to_window(self.project_page)
         self.all_courses = await self._get_all_unfinished_courses(self.project_id)
         if self.all_courses:
@@ -53,12 +56,12 @@ class BETTEnterCourse(BaseEnterCourseTaskNode):
             self.set_output_data("course_id", course_id)
             self.set_output_data("project_page", self.project_page)
             self.set_output_data("uid", self._get_param_val(await self.get_current_url(), "uid"))
-            return True, await self._get_course_name()
+            return self.entered(await self._get_course_name())
         else:
-            return False, "已完成"
+            return self.finish("未找到待学课程")
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
-        return True, ""
+    async def handle_after_course_finished(self) -> "Decision":
+        return self.ready()
 
     async def _get_course_name(self):
         course_name_elem = await self.get_elem_with_wait_by_xpath(10, "//div[@class='play_title']")
@@ -155,8 +158,8 @@ class BETTEnterCourse(BaseEnterCourseTaskNode):
             return 0.0, 0.0
         else:
             remaining_class_hour_desc = text_[idx:]
-            required_hours = re.findall("必修\s*:\s*(\d+\.?\d*)", remaining_class_hour_desc)[0].strip()
-            elective_hours = re.findall("选修\s*:\s*(\d+\.?\d*)", remaining_class_hour_desc)[0].strip()
+            required_hours = re.findall(r"必修\s*:\s*(\d+\.?\d*)", remaining_class_hour_desc)[0].strip()
+            elective_hours = re.findall(r"选修\s*:\s*(\d+\.?\d*)", remaining_class_hour_desc)[0].strip()
             return float(required_hours), float(elective_hours)
 
     async def _get_all_courses(self, stage_info: _Element, course_type: str,

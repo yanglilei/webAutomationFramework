@@ -8,6 +8,9 @@ from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception
 from src.frame.base.base_task_node import BasePYNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class YanxiuGetProjects(BasePYNode):
     """
@@ -37,7 +40,7 @@ class YanxiuGetProjects(BasePYNode):
                        "x-dt-clientid": client_id}
             self.headers.update(headers)
 
-    async def execute(self, context) -> bool:
+    async def execute(self, context) -> "Decision":
         prev_output = self.get_prev_output()
         self.headers = {
             "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"}
@@ -63,8 +66,9 @@ class YanxiuGetProjects(BasePYNode):
             desc.pop()
         desc = "".join(desc)
         self.logger.info(f"获取进行中的项目成功：【{desc}】")
-        self.user_manager.update_record_by_username(self.username, {5: "".join(desc)})
-        return True
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, {5: "".join(desc)})
+        return self.ready()
 
     @retry(retry=retry_if_exception(lambda e: isinstance(e, Exception)), stop=stop_after_attempt(5), wait=wait_fixed(2))
     async def _get_project_unfinished_projects(self):

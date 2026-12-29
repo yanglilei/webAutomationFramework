@@ -7,6 +7,9 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fi
 from src.frame.base import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class JSYXSQMonitorCourse(BaseMonitorCourseTaskNode):
     course_id: str = ""
@@ -40,11 +43,11 @@ class JSYXSQMonitorCourse(BaseMonitorCourseTaskNode):
                     btn_confirm = await self.get_elem_with_wait_by_css(3, "div.el-message-box__btns button:last-child")
                     if btn_confirm and await btn_confirm.is_visible():
                         await btn_confirm.click()
-                    self.terminate("已学完！")
+                    self.end_poll(self.switch_course("切换专题"))
             elif study_seconds == self.pre_seconds:
                 # 时间没变，触发了挂机检测，外部重新进入该课程
                 # self.terminate("已触发挂机检测！")
-                self.terminate("触发了挂机检测！")
+                self.end_poll(self.fail("触发了挂机检测！"))
                 await self.close_window(self.video_page)
                 self.set_output_data("restart_flag", True)
             else:
@@ -53,7 +56,10 @@ class JSYXSQMonitorCourse(BaseMonitorCourseTaskNode):
 
         content_name = await self._get_content_name()
         played_time, total_time = await self._get_played_time_and_total_time()
-        self.logger.info(f"【{content_name}】已播放：{played_time}，总时长：{total_time}")
+        if message := self.progress_text(played_time, total_time, name=content_name):
+            self.feedback.progress(message)
+
+        return self.keep_monitoring()
 
     async def _get_played_time_and_total_time(self):
         ret = None, None

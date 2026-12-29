@@ -1,3 +1,4 @@
+import os
 import asyncio
 import re
 from dataclasses import dataclass
@@ -11,6 +12,9 @@ from src.frame.base.base_task_node import BasePYNode
 from src.utils.doc_utils import DocReader
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class YanxiuUploadTask(BasePYNode):
     """
@@ -21,47 +25,48 @@ class YanxiuUploadTask(BasePYNode):
     """
     course_page_window_handle: Page = None
     area: str = ""
-    summary_article_dir = "C:\\Users\\lovel\\Desktop\\%s培训总结"
-    teaching_plan_article_dir = "C:\\Users\\lovel\\Desktop\\%s教学计划+幼儿园评价优化方案"
-
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.area = self.node_config.get("node_params", {}).get("area")
         if not self.area:
-            return False, "请配置地区！"
+            return self.fail("请配置地区！")
 
-        self.summary_article_dir = Path(self.summary_article_dir % self.area)
-        self.teaching_plan_article_dir = Path(self.teaching_plan_article_dir % self.area)
+        # 地区是业务参数，资料根目录由设备维护。限制地区只能是一级子目录。
+        root = os.environ.get("MONSTER_YANXIU_RESOURCES", "").strip()
+        if not root or Path(self.area).name != self.area or self.area in (".", ".."):
+            return self.fail("请核对本机研修网素材目录和地区")
+        folder = Path(root) / self.area
+        self.summary_article_dir = folder / "summary"
+        self.teaching_plan_article_dir = folder / "teaching_plan"
 
         # 获取第一个未完成的项目
         project_name = self.node_config.get("node_params", {}).get("project_name", "")
         if not project_name:
-            return False, "请配置项目名称！"
+            return self.fail("请配置项目名称！")
         xpath = f"//div[@class='home-project-pane'][.//div[@class='project-name' and text()='{project_name}']]//div[@class='btn-group']//button"
         btn_enter_project = await self.get_elem_with_wait_by_xpath(10, xpath)
         if not btn_enter_project:
-            return False, "没找到课程！"
+            return self.fail("没找到课程！")
         # 进入课程
         await btn_enter_project.click()
         await self.wait_for_url_changed(re.compile(r"workspace/\d+/"))
         self.course_page_window_handle = self.get_current_page()
         tab_my_learning_status = await self.get_elem_with_wait_by_xpath(10, "//li[.//text()='我的学情']")
         if not tab_my_learning_status:
-            return False, "没找到我的学情！"
+            return self.fail("没找到我的学情！")
         await tab_my_learning_status.click()
 
-        return True, "已进入课程！"
+        return self.ready()
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         task_result = ""
-        status, desc = await self.prepare_before_first_enter_course()
-        if not status:
-            self.logger.error(f"用户【{self.username}】进入培训失败！")
-            return False
+        prepared = await self.prepare_before_first_enter_course()
+        if prepared.action != "continue":
+            return prepared
 
         status, desc = await self.upload_summary()
         if not status:
             self.logger.error(f"用户【{self.username}】上传培训总结失败！")
-            return False
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
         task_result += "培训总结-上传成功；"
         self.logger.info(f"用户【{self.username}】上传培训总结成功！")
 
@@ -70,12 +75,13 @@ class YanxiuUploadTask(BasePYNode):
         status, desc = await self.upload_teaching_plan()
         if not status:
             self.logger.error(f"用户【{self.username}】上传教学计划失败！")
-            return False
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
         self.logger.info(f"用户【{self.username}】上传教学计划成功！")
         task_result += "教学计划-上传成功；"
 
-        self.user_manager.update_record_by_username(self.username, {4: task_result})
-        return True
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, {4: task_result})
+        return self.ready()
 
     async def upload_summary(self):
         # 上传培训总结

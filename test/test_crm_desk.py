@@ -52,6 +52,7 @@ def test_navigation_and_exit_protection(tmp_path, monkeypatch, bound):
             patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True), \
             patch.object(QSystemTrayIcon, "show"), \
             patch("src.ui.ui_main_window.ActivationManager"), \
+            patch("src.ui.running_center.ui_execute_task.ActivationManager"), \
             patch("src.ui.config_center.ui_quick_create.ActivationManager"):
         if not bound:
             setup = CrmConnectionPage("test")
@@ -97,6 +98,15 @@ def test_navigation_and_exit_protection(tmp_path, monkeypatch, bound):
                 assert not page.pause_button.isEnabled()
                 window.nav_list.setCurrentRow(1)
                 assert window.stacked_widget.currentWidget() is window.running_center_page
+                center = window.running_center_page.running_center_widget
+                assert center.tab_widget.tabText(1) == "执行反馈"
+                for batches in (center.tab_execute_task.full_automation_task_page,
+                                center.tab_execute_task.semi_automation_task_page):
+                    center.tab_widget.setCurrentIndex(0)
+                    with patch.object(batches.tbl_task_batch, "get_selected_rows", return_value=[{"batch_no":"B1"}]):
+                        batches.tbl_task_batch.view_feedback()
+                    assert center.tab_widget.currentWidget() is center.feedback_page
+                    assert center.feedback_page.batch.currentData() == "B1"
                 assert not worker.shutdown.is_set()
                 window.nav_list.setCurrentRow(3)
                 with patch.object(QMessageBox, "exec_", return_value=0):

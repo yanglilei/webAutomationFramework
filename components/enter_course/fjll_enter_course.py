@@ -9,6 +9,9 @@ from src.frame.base import BaseEnterCourseTaskNode
 from decimal import Decimal
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class FJLLEnterCourse(BaseEnterCourseTaskNode):
     user_id: str = ""
@@ -17,7 +20,7 @@ class FJLLEnterCourse(BaseEnterCourseTaskNode):
     course_page: Page = None
     headers: dict = field(default_factory=dict)
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.class_name = self.node_config.get("node_params", {}).get("class_name")
         self.user_id = self.get_prev_output().get("user_id")
         self.headers = self.get_prev_output().get("headers", {})
@@ -25,29 +28,29 @@ class FJLLEnterCourse(BaseEnterCourseTaskNode):
         self.headers["cookie"] = await self.cookie_to_str()
         self.headers[
             "user-agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
-        return True, ""
+        return self.ready()
         # btn_enter_required_course = await self.get_elem_with_wait_by_xpath(10,
         #                                                                    "//li[@role='menuitem'][.//text()='年度必修']")
         # if not btn_enter_required_course:
         #     return False, "没有找到年度必修"
         # await btn_enter_required_course.click()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         if self.class_name:
             self.class_id = await self._choose_target_class(self.class_name)
             if self.class_id:
                 return await self._enter_class()
 
         # 没有找到指定班级或者没有配置班级名称，则去学习年度必修
-        status, desc = await self._enter_required_course()
-        if not status:
+        result = await self._enter_required_course()
+        if result is None:
             # 进入必修课失败，进入选修课
-            status, desc = await self._enter_elective_course()
-        return status, desc
+            result = await self._enter_elective_course()
+        return result
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         await self.close_window(self.course_page)
-        return True, ""
+        return self.ready()
 
     async def enter_course_from_training_classes(self, class_name: str):
         if not class_name:
@@ -121,7 +124,7 @@ class FJLLEnterCourse(BaseEnterCourseTaskNode):
         unfinished_courses = await self._get_all_unfinished_course()
         if not unfinished_courses:
             self.logger.info("没有未完成的课程")
-            return False, "已完成"
+            return self.finish("班级没有待学课程")
             # self.terminate("已完成")
         courses_ = unfinished_courses[0]
         course_url = "https://www.fsa.gov.cn/video?id=%s&shiftId=%s" % (
@@ -132,13 +135,13 @@ class FJLLEnterCourse(BaseEnterCourseTaskNode):
         self.course_page = windows[0]
         await self.switch_to_window(self.course_page)
         self.set_output_data("course_page", self.course_page)
-        return True, courses_["name"]
+        return self.entered(courses_["name"])
 
     async def _enter_required_course(self):
         required_unfinished_course = await self._get_all_required_unfinished_courses()
         if not required_unfinished_course:
             self.logger.info("没有需要学习的必修课程")
-            return False, "已完成"
+            return None
 
         url = "https://www.fsa.gov.cn/video?id=%s&platformcoursewaretypeId=%s&compulsoryElective=1"
         courseware = required_unfinished_course[0]["courseware"]
@@ -148,13 +151,13 @@ class FJLLEnterCourse(BaseEnterCourseTaskNode):
         self.course_page = windows[0]
         await self.switch_to_window(self.course_page)
         self.set_output_data("course_page", self.course_page)
-        return True, required_unfinished_course[0]["name"]
+        return self.entered(required_unfinished_course[0]["name"])
 
     async def _enter_elective_course(self):
         elective_unfinished_course = await self._get_all_elective_unfinished_courses()
         if not elective_unfinished_course:
             self.logger.info("没有需要学习的选修课程")
-            return False, "已完成"
+            return self.finish("必修与选修均没有待学课程")
 
         url = "https://www.fsa.gov.cn/video?id=%s&compulsoryElective=1&platformcoursewaretypeId=%s"
         courseware = elective_unfinished_course[0]["courseware"]
@@ -164,7 +167,7 @@ class FJLLEnterCourse(BaseEnterCourseTaskNode):
         self.course_page = windows[0]
         await self.switch_to_window(self.course_page)
         self.set_output_data("course_page", self.course_page)
-        return True, elective_unfinished_course[0]["name"]
+        return self.entered(elective_unfinished_course[0]["name"])
 
     @retry(retry=retry_if_exception_type(Exception), stop=stop_after_attempt(3), wait=wait_fixed(2))
     async def _get_courses(self, course_type=0, page_num=1, page_size=10):

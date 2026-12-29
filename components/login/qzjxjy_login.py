@@ -12,6 +12,9 @@ from src.utils.slider_verify_utils import SliderVerifyUtils
 from src.utils.sys_path_utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class QZJXJYLogin(BaseLoginTaskNode):
     """
@@ -28,7 +31,7 @@ class QZJXJYLogin(BaseLoginTaskNode):
 
     default_login_url = "https://www.qzjxjy.com/"
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         ret = await self._start_login()
         # 2. 新增：捕获并筛选网络请求（核心差异）
         # for request in self.web_browser.requests:  # 遍历所有捕获的请求
@@ -38,7 +41,7 @@ class QZJXJYLogin(BaseLoginTaskNode):
         #     print("响应状态码：", request.response.status_code)  # 200/404等
         #     # print("响应内容：", request.response.body.decode('utf-8'))  # 接口返回的JSON数据
         #     break
-        return ret
+        return self.migrated_login((ret))
 
     async def _start_login(self):
         ret = True, "登录成功"

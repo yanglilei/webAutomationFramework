@@ -6,6 +6,9 @@ from playwright.async_api import Locator
 from src.frame.base.base_task_node import BasePYNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class QZZSJYScore(BasePYNode):
     """
@@ -14,11 +17,11 @@ class QZZSJYScore(BasePYNode):
     """
     workspace_url: str =  ""
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         self.workspace_url = self.node_config.get("node_params", {}).get("workspace_url", "")
         if not self.workspace_url:
             self.logger.error("未指定空间地址，参数名：workspace_url")
-            return False
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
         else:
             await self.load_url(self.workspace_url)
 
@@ -49,12 +52,12 @@ class QZZSJYScore(BasePYNode):
             learning_desc = learning_desc[:-1]
         else:
             learning_desc = "无课程"
-        self.user_manager.update_learning_status(self.username, learning_desc)
-        report = getattr(self.user_manager, "record_execution_stage", None)
-        if report and len(class_names) == len(status_descs) == len(statuses):
+        if self.user_manager:
+            self.user_manager.update_learning_status(self.username, learning_desc)
+        if len(class_names) == len(status_descs) == len(statuses):
             if statuses and all(status == "合格" for status in statuses):
-                report("qualified")
+                self.feedback.completed("所有班级已合格")
             elif any(status == "不合格" for status in statuses) and all(
                     status in ("合格", "不合格") for status in statuses):
-                report("not_qualified")
-        return True
+                self.feedback.abnormal("存在未合格的班级")
+        return self.ready()

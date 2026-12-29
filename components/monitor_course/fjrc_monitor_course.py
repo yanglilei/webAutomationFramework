@@ -7,6 +7,9 @@ from src.frame.base import BaseMonitorCourseTaskNode
 from src.frame.common.exceptions import LoginElsewhereException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class FJRCMonitorCourse(BaseMonitorCourseTaskNode):
     content_name: str = ""
@@ -31,8 +34,8 @@ class FJRCMonitorCourse(BaseMonitorCourseTaskNode):
                 "//div[@class='layer-un-package-cont'][.//div[contains(text(), '您太勤奋了')]]"):
             # 退出学习
             self.logger.info("今天学习太多了，退出学习...")
-            self.terminate("学习太多", True)
-            return
+            self.end_poll(self.fail("学习太多"))
+            return self.keep_monitoring()
 
         # 处理非正常关闭其他课件
         if btn_play := await self.is_elem_visible_by_xpath("//a[@id='mutableAlertViewOk']"):
@@ -52,8 +55,8 @@ class FJRCMonitorCourse(BaseMonitorCourseTaskNode):
         if is_finished:
             # 时间相等了，说明已经播放完成
             self.logger.info("已经学习完，准备切到下一个目录...")
-            self.terminate("已学完")
-            return
+            self.end_poll(self.switch_course("切换专题"))
+            return self.keep_monitoring()
 
         # 目前目录未学习完成，
         # 检查学习过程中是否有弹窗等异常信息
@@ -62,7 +65,8 @@ class FJRCMonitorCourse(BaseMonitorCourseTaskNode):
         #     # 目录名称为空的话则，重新获取目录名称
         #     self.content_name = await self._get_content_name()
 
-        self.logger.info("【%s】总共%s，已学习%s" % (self.content_name, total_time, played_time))
+        if message := self.progress_text(played_time, total_time):
+            self.feedback.progress(message)
         # 判断有没有异常出现
         # played_time: str = self._get_played_time_and_total_time()[0]
         if not played_time or not total_time:
@@ -85,8 +89,8 @@ class FJRCMonitorCourse(BaseMonitorCourseTaskNode):
                     # 退出当前的监听轮训，外部会重启
                     self.pre_refresh_time = 0
                     self.cur_refresh_time = 0
-                    self.terminate("获取视频时间失败！")
-                    return
+                    self.end_poll(self.fail("获取视频时间失败！"))
+                    return self.keep_monitoring()
         else:
             self.is_page_load_error = False
             time_segs = played_time.split(":")
@@ -127,15 +131,17 @@ class FJRCMonitorCourse(BaseMonitorCourseTaskNode):
                     self.cur_sys_time = 0
                     self.first_sys_time = 0
                     self.first_cal_time_flag = True
-                    self.terminate("学习时间没有更新！")
-                    return
+                    self.end_poll(self.fail("学习时间没有更新！"))
+                    return self.keep_monitoring()
 
                 if self.content_name != content_name:
                     # TODO 发现切换了目录，则要结束当前目录，退出后继续学习下一个目录，外部有对课程的类型进行判断，不是所有的课程都是看视频，也有做测验，需要另外处理！！！
                     # TODO pause by zcy 20260616
                     self.logger.info(f"【{self.content_name}】已学习完，自动切到下一个目录【{content_name}】")
                     self.content_name = content_name
-                    return
+                    return self.keep_monitoring()
+
+        return self.keep_monitoring()
 
     async def _is_cur_content_finished(self):
         ret = False

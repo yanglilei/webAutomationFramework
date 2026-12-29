@@ -6,6 +6,9 @@ from playwright.async_api import Locator
 from src.frame.base import BaseLoginTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 class JJWLogin(BaseLoginTaskNode):
     """
     全国中小学教师继续教育网，简称：继教网
@@ -14,8 +17,8 @@ class JJWLogin(BaseLoginTaskNode):
 
     default_login_url = "https://office.teacher.com.cn/views/loginAndRegister/login/login.html"
 
-    async def do_login(self) -> Tuple[bool, str]:
-        return await self._login()
+    async def do_login(self) -> "Decision":
+        return self.migrated_login((await self._login()))
 
     async def _login(self) -> Tuple[bool, str]:
         """

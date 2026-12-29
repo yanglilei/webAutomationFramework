@@ -2,6 +2,9 @@ from dataclasses import dataclass
 
 from src.frame.base import BaseMonitorCourseTaskNode
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class EstudyEnaeaMonitorCourse(BaseMonitorCourseTaskNode):
     """
@@ -36,9 +39,12 @@ class EstudyEnaeaMonitorCourse(BaseMonitorCourseTaskNode):
         progress = await self._get_current_content_progress()
         if progress == "完成":
             await self._switch_next_content()
-            return
-        self.logger.info(f"【{content_name}】进度：{progress}")
+            return self.keep_monitoring()
+        if message := self.progress_text(progress, unit="percent", name=content_name):
+            self.feedback.progress(message)
         await self.execute_js(self.speed_up_play_cmd)
+
+        return self.keep_monitoring()
 
     async def _handle_pause(self):
         await self.play_video(self.video_css)
@@ -57,7 +63,7 @@ class EstudyEnaeaMonitorCourse(BaseMonitorCourseTaskNode):
     async def _switch_next_content(self):
         if not await self._trigger_first_unfinished_content():
             self.logger.warn("没有未完成的内容，退出学习")
-            self.terminate("没有未完成的内容")
+            self.end_poll(self.switch_course("没有未完成的内容"))
             return
 
     async def _trigger_first_unfinished_content(self):

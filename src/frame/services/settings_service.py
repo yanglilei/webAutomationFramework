@@ -30,7 +30,12 @@ class SettingsService(GlobalConfigService):
         conn.execute("""INSERT INTO tb_user_preference(key,value) VALUES(?,?)
             ON CONFLICT(key) DO UPDATE SET value=excluded.value""",(key,value))
 
-    def save_editor(self, expected_rows, expected_groups, known, custom):
+    def progress_interval(self):
+        from .local_feedback import load_interval
+        with self.dao.get_db_connection() as conn:
+            return load_interval(conn)
+
+    def save_editor(self, expected_rows, expected_groups, known, custom, progress=None):
         prepared = {}
         for key,value in known.items():
             field=self.registry.get(key)
@@ -48,6 +53,14 @@ class SettingsService(GlobalConfigService):
                 for driver_key,raw in driver_fields({"driver_config":value["value"]}).items():
                     convert(REGISTRY.get(driver_key),raw)
         with self.dao.get_db_connection(write=True) as conn:
+            if progress:
+                from . import local_feedback
+                expected, seconds = progress
+                if type(seconds) is not int or seconds < 1:
+                    raise BusinessException("进度日志间隔须为正整数")
+                if local_feedback.load_interval(conn) != expected:
+                    raise BusinessException("进度日志间隔已变化，请重新加载")
+                self._pref(conn, local_feedback.PREFERENCE, str(seconds))
             if prepared.keys() & set(DRIVER_KEYS):
                 nested=conn.execute("SELECT * FROM tb_data_dict WHERE key='driver_config'").fetchone()
                 if (dict(nested) if nested else None)!=expected_rows.get("driver_config"):
@@ -76,3 +89,6 @@ class SettingsService(GlobalConfigService):
                     ON CONFLICT(key) DO UPDATE SET name=excluded.name,value=excluded.value,remark=excluded.remark,
                     update_time=CURRENT_TIMESTAMP""",(key,value["name"],value["value"],value["remark"]))
                 self._pref(conn,"config_group:"+key,value["group"])
+        # 仅事务提交后广播新值。运行中的节点下次调用时直接读取，无需查询快照。
+        if progress:
+            local_feedback.interval = seconds

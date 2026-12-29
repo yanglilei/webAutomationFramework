@@ -1,6 +1,7 @@
 # ./components/monitor_course/base_monitor_course_node.py
 import asyncio
 import time
+from .node_result import Decision
 from abc import abstractmethod
 from typing import Any, Dict, Tuple, Optional
 
@@ -58,6 +59,49 @@ class BaseMonitorCourseTaskNode(BasePYNode):
             self._wake_event.set()
             self.logger.info(f"课程[{self.course_name}]已恢复监视！")
 
+    def progress_text(self, value, total=None, *, unit="seconds", name=None):
+        """常见播放器读数的可选格式化工具，仅生成文本，是否反馈由组件决定。
+
+        value 为本轮当前位置，total 为可选总量。seconds 支持秒数和分秒字符串，
+        remaining 表示剩余时长，minutes 表示累计分钟，percent 表示 0 到 100。
+        有效零值需要展示。读取失败时返回空串，调用方应跳过本轮反馈。
+        """
+        import re
+
+        def fmt(raw):
+            if raw is None:
+                return ""
+            text = str(raw).strip().removesuffix("分钟").rstrip("%秒").strip()
+            if unit == "remaining":
+                text = text.removeprefix("剩余时间").lstrip("：: -−")
+            if not re.fullmatch(r"(?:[0-9]+:){0,2}[0-9]+(?:[.][0-9]+)?", text) or len(text) > 32:
+                return ""
+            if ":" in text:
+                return text if unit in ("seconds", "remaining") else ""
+            if unit == "percent" and float(text) > 100:
+                return ""
+            if isinstance(raw, float):
+                text = f"{raw:.1f}".removesuffix(".0")
+            return text + {"minutes": "分钟", "percent": "%"}.get(unit, "秒")
+
+        if total is None and isinstance(value, str) and value.count("/") == 1:
+            value, total = value.split("/")
+        current, target = fmt(value), fmt(total)
+        if not current or (current == target == "0秒"):
+            return ""
+        # 局部变量中的本轮视频名可显式传入，避免沿用上一轮缓存的标题。
+        if name is None:
+            name = getattr(self, "content_name", "")
+        name = name or getattr(self, "course_name", "")
+        name = " ".join(str(name or "").split())[:120]
+        prefix = f"【{name}】" if name else ""
+        label = "剩余时间" if unit == "remaining" else "当前进度"
+        return f"{prefix}{label} {current}" + (f" / {target}" if target else "")
+
+    def end_poll(self, decision):
+        self._decision = decision
+        self.terminate(decision.reason, decision.action in ("failed","finished"))
+
     def terminate(self, reason: str, is_terminate_task=False):
         """
         监控停止（优雅中断，通用逻辑）
@@ -86,6 +130,7 @@ class BaseMonitorCourseTaskNode(BasePYNode):
             self.state = NodeState.PAUSED if self._task and self._task.pause_requested else NodeState.RUNNING
             self.poll_count = 0
             self.execute_result = True
+            self._decision = None
             self._hot_reload_prepared = False
             # 1.重置节点结果
             self.reset_node_result()
@@ -93,6 +138,7 @@ class BaseMonitorCourseTaskNode(BasePYNode):
             await self.handle_prev_output(self.get_prev_output())
             # 3.课程环境前置校验（可选重写）
             if not await self._validate_course_env():
+                self.node_result["outcome"] = "failed"
                 self.node_result["error_msg"] = "课程环境校验失败，无法启动监控"
                 self.logger.error(self.node_result["error_msg"])
                 self.execute_result = False
@@ -102,6 +148,11 @@ class BaseMonitorCourseTaskNode(BasePYNode):
             if self._hot_reload_prepared:
                 return True
             # 5.监控正常退出，封装结果
+            if self._decision:
+                if self._decision.action in ("failed","finished"):
+                    return self.resolve_decision(self._decision)
+                if self._decision.status:
+                    self.feedback.result(self._decision.status)
             self._pack_result()
             self.logger.info(f"===== 【课程监控】正常退出：{self.stop_reason} =====")
         except (SessionExpiredException, LoginElsewhereException):
@@ -112,7 +163,7 @@ class BaseMonitorCourseTaskNode(BasePYNode):
             self.logger.exception(f"【课程监控】异常退出：")
             self.execute_result = False
             self.node_result["outcome"] = "failed"
-            if self.user_mode == 1:
+            if self.user_mode == 1 and self.user_manager:
                 self.user_manager.update_learning_status(self.username, "课程监控异常退出")
 
         return self.execute_result
@@ -136,7 +187,14 @@ class BaseMonitorCourseTaskNode(BasePYNode):
         """
         # self.logger.info(f"开始监控课程[{self.course_name}]任务点完成状态")
         # 监控课程前置准备，如初始化变量等
-        await self.prepare_before_poll_monitor_course()
+        prepared = await self.prepare_before_poll_monitor_course()
+        # 新组件可在准备阶段明确返回失败或正常结束。旧组件仍允许省略返回值。
+        if isinstance(prepared, Decision) and prepared.action != "continue":
+            self.end_poll(prepared)
+            return
+        if isinstance(prepared, tuple) and len(prepared) == 2 and prepared[0] is False:
+            self.end_poll(self.fail(prepared[1]))
+            return
         wait_before_poll = False
         while not self.terminate_event.is_set():
             # 出现暂停，则等待
@@ -152,7 +210,13 @@ class BaseMonitorCourseTaskNode(BasePYNode):
                 wait_before_poll = False
                 continue
             # 执行单次任务点监控（如弹窗处理、进度恢复等，通用逻辑）
-            await self.single_poll_monitor()
+            result = await self.single_poll_monitor()
+            if self._decision:
+                break
+            if isinstance(result, Decision) and result.action != "poll":
+                self._decision = result
+                self.terminate(result.reason, result.action in ("failed", "finished"))
+                break
             # 轮询次数限制（针对课程切换次数，可选）
             self.poll_count += 1
             if self.max_poll_times != -1 and self.poll_count >= self.max_poll_times:

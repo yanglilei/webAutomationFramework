@@ -7,21 +7,24 @@ from playwright.async_api import Page
 from src.frame.base import BaseEnterCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class HNGBEnterCourse(BaseEnterCourseTaskNode):
     video_page: Page = None
     main_page: Page = None
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         await self._handle_tips()
         self.main_page = self.get_current_page()
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         course_id, course_name = await self._get_first_unfinished_course()
         if not course_id:
             self.logger.error(f"未找到未完成的课程")
-            return False, "已完成"
+            return self.finish("未找到可继续学习的专题，请核对列表")
         url = f"https://0736.hngbjy.cn/#/play?id={course_id}"
         await self.open_in_new_window(url)
         await asyncio.sleep(2)
@@ -30,16 +33,16 @@ class HNGBEnterCourse(BaseEnterCourseTaskNode):
             self.video_page = pages[0]
         else:
             self.logger.error(f"打开新的课程失败：{url}")
-            return False, "打开新的课程失败"
+            return self.fail("打开新的课程失败")
 
         self.set_output_data("video_page", self.video_page)
 
-        return True, course_name
+        return self.entered(course_name)
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         await self.close_window(self.video_page)
         await self.switch_to_window(self.main_page)
-        return True, ""
+        return self.ready()
 
     async def _handle_tips(self):
         btn_cancel = await self.get_elem_with_wait_by_xpath(3,

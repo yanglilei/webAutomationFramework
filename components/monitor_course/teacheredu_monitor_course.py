@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from src.frame.base import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class TeacherEDUMonitorCourse(BaseMonitorCourseTaskNode):
 
@@ -12,14 +15,16 @@ class TeacherEDUMonitorCourse(BaseMonitorCourseTaskNode):
         await self.switch_to_window(course_page)
 
     async def single_poll_monitor(self):
-        # 获取时间
-        el_current_learning_duration = await self.get_elem_by_xpath("//div[@class='header']//div[@class='bottom']//div[@class='right']//div[@class='mr30'][1]")
-        el_total_learning_duration = await self.get_elem_by_xpath("//div[@class='header']//div[@class='bottom']//div[@class='right']//div[@class='mr30'][2]")
-        self.logger.info(f"【{self.course_name}】进度：{await el_current_learning_duration.text_content() if el_total_learning_duration else ''}，{await el_total_learning_duration.text_content() if el_total_learning_duration else ''}")
+        # 沿用平台用于判断结束的两个字段。每轮只采集一次，避免已学和总时长对调。
+        learned, total = await self._read_minutes()
+        if message := self.progress_text(learned, total, unit="minutes", name=self.course_name):
+            self.feedback.progress(message)
 
         await self._handle_pause()
-        if await self._is_passed():
+        if total is not None and total > 0 and learned is not None and learned >= total:
             await self._finish_course()
+
+        return self.keep_monitoring()
 
     async def _handle_pause(self):
         btn_confirm = await self.get_elem_by_xpath("//div[@class='el-message-box__btns']/button[./span[text()='确定']]")
@@ -40,27 +45,21 @@ class TeacherEDUMonitorCourse(BaseMonitorCourseTaskNode):
                 await asyncio.sleep(2)  # 等待2秒后再获取，避免上一个还没消失获取到同一个按钮
                 btn_confirm = await self.get_elem_with_wait_by_xpath(2, "//div[@class='el-message-box__btns']/button[./span[text()='确定']]")
             else:
-                self.terminate("课程已完成")
+                self.end_poll(self.switch_course("切换专题"))
 
-    async def _is_passed(self):
-        """
-        是否通过
-        :return:
-        """
-        total_time = 1
-        el_total_time = await self.get_elem_by_xpath("//div[@class='mt20'][.//span[text()='课程时长：']]")
-        if el_total_time:
-            total_time = await el_total_time.text_content()
-            total_time = total_time.replace("分钟", "").replace("课程时长：", "").strip()
+    async def _read_minutes(self):
+        """只认明确的分钟数。页面刷新时若缺失读数，不补零或伪造总时长。"""
+        import re
 
-        learned_time = 0
-        el_learned_time = await self.get_elem_by_xpath("//div[@class='header']//div[@class='bottom']//div[@class='right']//div[@class='mr30'][2]/span")
-        if el_learned_time:
-            learned_time = await el_learned_time.text_content()
-            learned_time = learned_time.strip()
-            if "分钟" in learned_time:
-                learned_time = learned_time.split("分钟")[0].strip()
-            # learned_time = learned_time.replace("分钟", "").strip()
+        async def read_number(xpath):
+            element = await self.get_elem_by_xpath(xpath)
+            if not element:
+                return None
+            text = (await element.text_content() or "").strip()
+            match = re.fullmatch(r"(?:课程时长|已学时长|学习时长)?[：: ]*([0-9]+(?:[.][0-9]+)?)\s*(?:分钟)?", text)
+            return float(match[1]) if match else None
 
-        return int(total_time) <= int(learned_time)
-        # return True
+        total = await read_number("//div[@class='mt20'][.//span[text()='课程时长：']]")
+        learned = await read_number(
+            "//div[@class='header']//div[@class='bottom']//div[@class='right']//div[@class='mr30'][2]/span")
+        return learned, total

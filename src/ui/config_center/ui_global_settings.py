@@ -352,6 +352,14 @@ class GlobalSettingsPage(QWidget):
         footer_layout = QHBoxLayout(footer)
         footer_layout.setContentsMargins(12, 7, 12, 7)
         self.status = setting_label("", "settingsMeta", wrap=True)
+        footer_layout.addWidget(QLabel("进度日志间隔"))
+        self.interval = QLineEdit()
+        self.interval.setAccessibleName("进度日志间隔（秒）")
+        self.interval.setFixedWidth(72)
+        self.interval.setToolTip("正整数。保存后立即生效，仅控制本机进度日志。")
+        self.interval.textChanged.connect(self.draft_changed)
+        footer_layout.addWidget(self.interval)
+        footer_layout.addWidget(QLabel("秒"))
         footer_layout.addWidget(self.status, 1)
         self.discard_button = QPushButton("放弃修改")
         self.discard_button.clicked.connect(self.discard_changes)
@@ -412,6 +420,8 @@ class GlobalSettingsPage(QWidget):
         self.loading=True
         try:
             rows,groups,favorites=self.service.load()
+            self.saved_interval = self.service.progress_interval()
+            self.interval.setText(str(self.saved_interval))
             self._detach_rows(self.known)
             self._detach_rows(self.custom)
             self.rows,self.groups,self.favorites=rows,groups,favorites
@@ -637,12 +647,12 @@ class GlobalSettingsPage(QWidget):
         self.draft_changed()
 
     def dirty_count(self):
-        return sum(row.dirty() for row in self.known.values())+len(self.custom_draft)
+        return sum(row.dirty() for row in self.known.values())+len(self.custom_draft)+int(self.interval.text()!=str(self.saved_interval))
 
     def draft_changed(self):
         if self.loading:return
         count=self.dirty_count()
-        self.status.setText(f"{count} 项尚未保存" if count else "修改仅影响以后创建的批次")
+        self.status.setText(f"{count} 项尚未保存" if count else "日志间隔立即生效，其他修改仅影响新批次")
         self.save_button.setEnabled(count > 0)
         self.discard_button.setEnabled(count > 0)
 
@@ -658,10 +668,18 @@ class GlobalSettingsPage(QWidget):
                 old=self.rows.get(key)
                 details.append(f"{key}\n  {old['value'] if old else '未设置'} → {value['value'] if value else '移除'}"
                                +(f"\n  分类：{value['group']}" if value else ""))
+            progress = None
+            if self.interval.text() != str(self.saved_interval):
+                text = self.interval.text().strip()
+                if not text.isdecimal() or len(text)>9 or int(text)<1:
+                    self.interval.setFocus()
+                    raise BusinessException("进度日志间隔须为正整数")
+                progress = self.saved_interval, int(text)
+                details.append(f"进度日志间隔 {self.saved_interval} → {int(text)} 秒（保存后立即生效）")
             if not details:return
             if not confirm_changes(self,"全局参数变更预览","\n\n".join(details)):return
-            self.service.save_editor(self.rows,self.groups,known,self.custom_draft)
+            self.service.save_editor(self.rows,self.groups,known,self.custom_draft,progress)
             self.load()
-            self.status.setText("设置已保存 · 修改仅影响以后创建的批次")
+            self.status.setText("设置已保存 · 日志间隔立即生效，其他修改仅影响新批次")
         except Exception as exc:
             QMessageBox.warning(self,"保存失败",str(exc))

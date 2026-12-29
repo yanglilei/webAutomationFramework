@@ -647,7 +647,10 @@ class MainWindow(QMainWindow):
             return
         if self.running_center_page is None:
             self._ensure_running_center()
-        running = self.running_center_page.running_center_widget.tab_execute_task
+        center = self.running_center_page.running_center_widget
+        running = center.tab_execute_task
+        # 用户可能正停留在执行反馈页。从模板定位批次时同时切回外层执行页。
+        center.tab_widget.setCurrentWidget(running)
         page = (running.semi_automation_task_page if batch["run_mode"] == 2
                 else running.full_automation_task_page)
         self.nav_list.setCurrentRow(self.stacked_widget.indexOf(self.running_center_page))

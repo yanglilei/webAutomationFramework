@@ -1,3 +1,4 @@
+from src.frame.common.exceptions import SessionExpiredException, LoginElsewhereException
 from abc import abstractmethod
 from typing import Tuple, Dict, Any, Optional
 
@@ -27,7 +28,13 @@ class BaseLoginTaskNode(BasePYNode):
         self.reset_node_result()
         try:
             ret = await self.login()
+            from .node_result import Decision
+            if isinstance(ret, Decision):
+                ret = (ret.action == "continue", ret.reason)
+        except (SessionExpiredException, LoginElsewhereException):
+            raise
         except Exception as e:
+            self.feedback.post(login="error")
             if self.user_mode == 1:  # 表格模式，更新表格中的内容
                 self.user_manager.update_login_msg_by_username(self.username, "登录异常")
             self.logger.exception("登录异常：")
@@ -37,6 +44,7 @@ class BaseLoginTaskNode(BasePYNode):
             return False
         else:
             if not ret[0]:
+                self.feedback.post(login="rejected")
                 # 登录失败
                 if self.user_mode == 1:  # 表格模式，更新表格中的内容
                     self.user_manager.update_login_msg_by_username(self.username, ret[1])
@@ -46,6 +54,7 @@ class BaseLoginTaskNode(BasePYNode):
                 self.node_result["outcome"] = "failed"
                 return False
             else:
+                self.feedback.post(login="success")
                 self.logger.info(f"登录成功！")
                 self.node_result["is_success"] = True
                 return True

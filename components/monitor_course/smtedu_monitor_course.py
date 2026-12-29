@@ -12,6 +12,9 @@ from src.frame.common.exceptions import BusinessException
 from src.utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEDUMonitorCourse(BaseMonitorCourseTaskNode):
     # 课程信息，课程名称：{duration:课程时长，id:课程ID}
@@ -80,13 +83,14 @@ class SMTEDUMonitorCourse(BaseMonitorCourseTaskNode):
             self.logger.info("【%s】视频已结束，准备切换到一个目录", self.content_name)
             # 切换到下一个目录
             await self._switch_to_next_content()
-            return
+            return self.keep_monitoring()
 
         await self.handle_exercise()
         await self.handle_pause()
         # played_time, total_time = await self.get_video_after_playing(self.get_current_page(), "video.vjs-tech")
         played_time, total_time = await self._get_played_time_and_total_time()
-        self.logger.info(f"【{self.content_name}】进度：{played_time}/{total_time}")
+        if message := self.progress_text(played_time, total_time):
+            self.feedback.progress(message)
         if not played_time or not total_time or played_time == "00:00:00":
             if not self.is_get_time_fail:
                 self.is_get_time_fail = True
@@ -97,7 +101,7 @@ class SMTEDUMonitorCourse(BaseMonitorCourseTaskNode):
                     await self.refresh()
                     self.is_get_time_fail = False
                     self.pre_poll_count = 0
-            return
+            return self.keep_monitoring()
 
         hour, minute, second = played_time.split(":")
         if self.poll_count > 5:  # self.poll_count > 5的作用是延迟计算时间，防止视频时间加载延迟导致播放的时间获取到为00:00:00
@@ -119,7 +123,9 @@ class SMTEDUMonitorCourse(BaseMonitorCourseTaskNode):
                     await self._handle_stuck()
                     self.init_params()
                     # self.terminate("学习时间没有更新！")
-                    return
+                    return self.keep_monitoring()
+
+        return self.keep_monitoring()
 
     async def _handle_stuck(self):
         # 处理乱跳转，网站有个bug：会突然跳转到其他页面上
@@ -294,7 +300,7 @@ class SMTEDUMonitorCourse(BaseMonitorCourseTaskNode):
         if decimal.Decimal(finished_info.get(self.course_info["phase_id"], "0.0")) >= decimal.Decimal(
                 self.phase_period_hour_limit) + self.time_fix_deviation:  # 多加0.5学时避免学时不够！
             # 判定当前阶段是否已经完成了
-            self.terminate("已完成")
+            self.end_poll(self.switch_course("切换专题"))
             return
 
         if decimal.Decimal(self.course_info["max_period"]) > decimal.Decimal(0):  # 针对有认定的课程
@@ -305,7 +311,7 @@ class SMTEDUMonitorCourse(BaseMonitorCourseTaskNode):
                 # 切换目录后需要重置参数，保证卡住重启机制依然有效
                 self.init_params()
             else:
-                self.terminate("已完成")
+                self.end_poll(self.switch_course("切换专题"))
         else:  # 针对没有认定的课程
             if decimal.Decimal(finished_info.get(self.course_info["id"], "0.0")) < decimal.Decimal(
                     self.course_info["total_period"]) + self.time_fix_deviation:
@@ -315,7 +321,7 @@ class SMTEDUMonitorCourse(BaseMonitorCourseTaskNode):
                 # 切换目录后需要重置参数，保证卡住重启机制依然有效
                 self.init_params()
             else:
-                self.terminate("已完成")
+                self.end_poll(self.switch_course("切换专题"))
 
     async def _get_finished_info(self):
         # 获取课程的完成情况

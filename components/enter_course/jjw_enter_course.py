@@ -9,6 +9,9 @@ from tenacity import stop_after_attempt, wait_fixed, retry_if_exception_type, re
 from src.frame.base import BaseEnterCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class JJWEnterCourse(BaseEnterCourseTaskNode):
     """
@@ -37,15 +40,15 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
         self.excluded_courses = []
         self.chapter_name_list = []
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 进入圈子
         if "intoStudentStudy" not in await self.get_current_url():
             try:
                 if not await self._enter_project():
-                    return False, "没有【进入xx圈学习】按钮"
+                    return self.fail("没有【进入xx圈学习】按钮")
             except Exception:
                 self.logger.exception("进入圈子异常")
-                return False, "进入圈子异常"
+                return self.fail("进入圈子异常")
 
         # 等待跳转
         await asyncio.sleep(3)
@@ -62,15 +65,16 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
         self.main_window_url = await self.get_current_url()
         # 从url中获取项目编号
         # https://cn202643005.stu.teacher.com.cn/studyPlan/intoStudentStudy?projectId=3967&userId=8564277&hexstamp=d4be256520eda327786c
-        self.project_code = re.findall("//(\w+)\.", self.main_window_url)[0].strip()
+        self.project_code = re.findall(r"//(\w+)\.", self.main_window_url)[0].strip()
         if not self.project_code:
-            return False, "项目编号未配置"
+            return self.fail("项目编号未配置")
 
         if await self._is_passed():
             # 学习通过了，无需学习
             self.logger.info(f"学习成绩已经合格了，准备退出")
             # self.do_after_finished_all_courses()
-            return False, f"已学完"
+            self.feedback.completed("已合格")
+            return self.finish("已合格")
         else:
             # 处理完善个人信息的弹窗
             # await self._handle_complete_info_tips()
@@ -80,7 +84,7 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
             # self._handle_choose_course()
             # 判断课程类型
             # self._init_course_type()
-            return True, ""
+            return self.ready()
 
     async def _is_passed(self):
         # 解决有时候获取分数异常，重新获取一次
@@ -209,17 +213,18 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
         if not self.project_id:
             raise Exception("获取项目ID失败")
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         if await self._is_passed():
             # 学习通过了，无需学习
             self.logger.info(f"学习成绩已经合格了，准备退出")
             # self.do_after_finished_all_courses()
-            return False, f"已学完"
+            self.feedback.completed(f"已学完")
+            return self.finish(f"已学完")
         # 获得第一个未读的课程
         course = await self._get_pub_first_course()
         if not course:
             self.logger.info("用户【%s】没有未学习的课程，准备退出" % self.username_showed)
-            return False, f"已学完"
+            return self.finish("未找到待学课程")
         # 展开章节，让课程元素可见
         if not await course.is_visible():
             try:
@@ -249,16 +254,16 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
             await self.js_click(course)
         except Exception:
             self.logger.exception(f"用户【{self.username_showed}】点击进入课程【{course_name}】失败")
-            return False, "点击进入课程失败"
+            return self.fail("点击进入课程失败")
         else:
             # await asyncio.sleep(2)
             try:
                 await self.switch_to_window_by_url_key("intoSelectCourseVideo")
             except Exception:
-                return False, "进入课程失败，没有弹出课程的窗口"
-        return True, course_name
+                return self.fail("进入课程失败，没有弹出课程的窗口")
+        return self.entered(course_name)
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # 排除掉这个课程
         self.excluded_courses.append(self.course_name)
         if btn_go_back := await self.get_elem_by_css("div.goback_href"):
@@ -274,7 +279,7 @@ class JJWEnterCourse(BaseEnterCourseTaskNode):
             await self.switch_to_window_by_url_key(self.main_window_url)
             await self.close_other_windows()
             await self.refresh()
-        return True, ""
+        return self.ready()
 
     async def _get_pub_first_course(self) -> Locator:
         ret = None

@@ -12,6 +12,9 @@ from src.frame.base.base_enter_course_node import BaseEnterCourseTaskNode
 from src.utils.sys_path_utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
     # 首页窗口句柄
@@ -32,7 +35,7 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
     teach_course_name: str = ""
 
     def set_up(self):
-        if self.user_mode == 1:
+        if self.user_mode == 1 and self.user_manager:
             self.teach_course_name = self.user_manager.get_cell_val(self.username, 2)
         else:
             self.logger.warning("无法获取用户教授的课程！请确保已经选课完成！否则无法选课，流程无法进行！")
@@ -42,12 +45,12 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
         if skip_course_name and skip_course_name.strip():
             self.skip_course_list.append(skip_course_name.strip())
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.main_page_window_handler = self.get_current_page()
         # 进入工作空间
         if not await self.enter_workspace():
             self.logger.error("进入工作空间异常")
-            return False, "进入工作空间异常"
+            return self.fail("进入工作空间异常")
         await self.switch_to_latest_window()
 
         if not await self.has_chosen_course():
@@ -56,17 +59,17 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
             try:
                 status, err_msg = await self.choose_course()
                 if not status:
-                    return False, err_msg
+                    return self.fail(err_msg)
             except Exception as e:
                 self.logger.exception("选课异常，准备退出")
-                return False, "选课异常"
+                return self.fail("选课异常")
             else:
                 # 选课完成
                 await self.close_other_windows(self.main_page_window_handler)
                 # 进入空间
                 if not await self.enter_workspace():
                     self.logger.error("进入工作空间异常")
-                    return False, "进入工作空间异常"
+                    return self.fail("进入工作空间异常")
 
         await asyncio.sleep(3)
         # 关闭首页
@@ -78,15 +81,16 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
         if not status:
             if "已合格" in desc:
                 self.logger.info("已合格，退出！")
-                return False, "已合格"
+                self.feedback.completed("已合格")
+                return self.finish("已合格")
             else:
-                return False, "进入培训专题异常"
-        return True, ""
+                return self.fail("进入培训专题异常")
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         unfinished_course, preclick_flag = await self.get_first_unfinished_course()
         if not unfinished_course:
-            return False, "没有未完成课程"
+            return self.finish("未找到待学课程")
 
         # if not preclick_flag:  # 此处有点多余，因为get_first_unfinished_course()中会进行预点击操作，若是有课程，此时已经进入了课程页面
         #     if not unfinished_course.is_visible():
@@ -110,13 +114,13 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
             await self.close_latest_window()
             await self.switch_to_window(self.workspace_window_handler)
             await self.refresh_course_list_current_page()
-            return await self.enter_course()
+            return self.migrated_entry((await self.enter_course()), entering=True)
         # 等待跳转
         await asyncio.sleep(2)
         # time.sleep(2)
-        return True, course_name
+        return self.entered(course_name)
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         """
         一个课程结束后的操作逻辑
         :return: 切换成功返回：(True, 成功)；切换失败返回：(False, 失败原因)
@@ -124,7 +128,7 @@ class AXJXJYEnterCourseTaskNode(BaseEnterCourseTaskNode):
         await self.close_latest_window()
         await self.switch_to_window(self.workspace_window_handler)
         await self.refresh_course_list_current_page()
-        return True, "切换成功"
+        return self.ready()
 
     async def enter_workspace(self):
         ret = True

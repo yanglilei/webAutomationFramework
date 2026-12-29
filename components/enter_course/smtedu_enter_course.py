@@ -10,6 +10,9 @@ from src.frame.base import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEDUEnterCourse(BaseEnterCourseTaskNode):
     """
@@ -45,7 +48,7 @@ class SMTEDUEnterCourse(BaseEnterCourseTaskNode):
     # 认证相关的请求头
     auth_headers: Dict = field(default_factory=dict)
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 切换到中小学智慧平台
         headers = self.get_prev_output().get("headers")
         self.auth_headers = headers if headers else {}
@@ -55,7 +58,7 @@ class SMTEDUEnterCourse(BaseEnterCourseTaskNode):
         self.time_fix_deviation = decimal.Decimal(self.node_config.get("node_params", {}).get("time_fix_deviation", "0.25"))
         self.project_id = await self.get_project_id()
         if not self.project_id:
-            return False, "未找到项目ID"
+            return self.fail("未找到项目ID")
 
         project_url = self.PROJECT_URL_TMPL % self.project_id
         await self.open_in_new_window(project_url, timeout=20, wait_until="networkidle")
@@ -212,18 +215,18 @@ class SMTEDUEnterCourse(BaseEnterCourseTaskNode):
         # 报名
         if self.is_need_sign_in:
             await self._sign_in()
-        return True, ""
+        return self.ready()
 
     # async def format_train_info(self, train_info: dict):
     #     for phase_info in train_info.get("train_phase_list"):
     #         phase_id = phase_info.get("id")
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         await self.init_course_info()
         target_course_url, course_info = await self._get_target_course()
         if not target_course_url:
             self.logger.info("没有找到未完成的课程，课程结束")
-            return False, "已学完"
+            return self.finish("未找到可继续学习的专题，请核对列表")
         else:
             await self.open_in_new_window(target_course_url)
             self.video_page_window_handler = self.get_current_page()
@@ -234,11 +237,11 @@ class SMTEDUEnterCourse(BaseEnterCourseTaskNode):
             self.set_output_data("phase_period_hour_limit", self._get_phase_period_hour_limit(course_info["phase_id"]) if course_info["phase_id"] else course_info["max_period"])
             self.set_output_data("user_id", self.user_id)
             # self._trigger_first_content()
-            return True, self.course_name
+            return self.entered(self.course_name)
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         await self.close_other_windows(self.course_page_window_handler)
-        return True, ""
+        return self.ready()
 
     async def get_project_id(self):
         return self.node_config.get("node_params", {}).get("project_id", "")

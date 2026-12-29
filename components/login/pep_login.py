@@ -14,10 +14,13 @@ def before_relogin(retry_state: RetryCallState):
     LOG.info(f"即将重新尝试登录，重试次数：{retry_state.attempt_number}")
 
 
+from src.frame.base.node_result import Decision
+
+
 class PEPLogin(BaseLoginTaskNode):
 
-    async def do_login(self) -> Tuple[bool, str]:
-        return await self._do_login(self.username, self.password)
+    async def do_login(self) -> "Decision":
+        return self.migrated_login((await self._do_login(self.username, self.password)))
 
     @retry(retry=retry_if_exception_type(BusinessException), stop=stop_after_attempt(10), wait=wait_fixed(1),
            before_sleep=before_relogin)

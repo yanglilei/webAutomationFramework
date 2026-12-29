@@ -11,6 +11,9 @@ from src.utils import basic
 from src.utils.ocr_utils import MyDdddOcr
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class HXJYWLoginTaskNode(BaseLoginTaskNode):
     """
@@ -18,9 +21,9 @@ class HXJYWLoginTaskNode(BaseLoginTaskNode):
     """
     project_code: str = ""
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         # 在此处编写登录逻辑
-        return await self._login()
+        return self.migrated_login((await self._login()))
 
     async def _login(self) -> Tuple[bool, str]:
         ret = True, "登录成功"

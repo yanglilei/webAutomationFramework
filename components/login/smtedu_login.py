@@ -13,6 +13,9 @@ from src.utils.slider_verify_utils import SliderVerifyUtils
 from src.utils.sys_path_utils import SysPathUtils
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEDULogin(BaseLoginTaskNode):
     """
@@ -52,14 +55,15 @@ class SMTEDULogin(BaseLoginTaskNode):
 
     default_login_url = "https://auth.smartedu.cn/uias/login"
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         # self.get_current_page().on("request", self.handle_request)
         self.get_current_page().on("response", self.handle_response)
         ret = await self._start_login()
         is_get_user_info = self.node_config.get("node_params", {}).get("is_update_user_info", False)
         if is_get_user_info:
-            self.user_manager.update_record_by_username(self.username, {2: self.user_info.get("real_name"), 3: self.user_info.get("school")})
-        return ret
+            if self.user_manager:
+                self.user_manager.update_record_by_username(self.username, {2: self.user_info.get("real_name"), 3: self.user_info.get("school")})
+        return self.migrated_login((ret))
 
     async def _start_login(self):
         ret = True, "登录成功"

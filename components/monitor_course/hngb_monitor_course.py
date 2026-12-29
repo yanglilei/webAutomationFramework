@@ -1,6 +1,9 @@
 from src.frame.base import BaseMonitorCourseTaskNode
 
 
+from src.frame.base.node_result import Decision
+
+
 class HNGBMonitorCourse(BaseMonitorCourseTaskNode):
 
     async def prepare_before_poll_monitor_course(self):
@@ -23,7 +26,7 @@ class HNGBMonitorCourse(BaseMonitorCourseTaskNode):
         return false;}
         """
         if await self.execute_js(js):
-            self.terminate("已完成")
+            self.end_poll(self.switch_course("切换专题"))
 
         js = """() => {
             const video = document.querySelector('div.player-container video');
@@ -35,4 +38,7 @@ class HNGBMonitorCourse(BaseMonitorCourseTaskNode):
         }
         """
         val = await self.execute_js(js)
-        self.logger.info(f"【{self.course_name}】学习时间：{val['current_time']}/{val['total_time']}")
+        if message := self.progress_text(val["current_time"], val["total_time"]):
+            self.feedback.progress(message)
+
+        return self.keep_monitoring()

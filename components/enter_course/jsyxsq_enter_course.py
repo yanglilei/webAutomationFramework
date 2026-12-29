@@ -1,13 +1,15 @@
 import asyncio
 import random
 from dataclasses import dataclass, field
-from random import random
 from typing import Tuple, List, Any
 
 from playwright.async_api import Page
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
 
 from src.frame.base import BaseEnterCourseTaskNode
+
+
+from src.frame.base.node_result import Decision
 
 
 @dataclass(init=False)
@@ -22,7 +24,7 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
     workspace_page: Page = None
     course_url: str = ""
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # 异步监听请求
         self.headers = {}
         async def handle_request(request):
@@ -39,21 +41,24 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
         status, score = await self._get_score()
         if status:
             self.logger.info(f"已合格，得分：{score}")
-            return False, f"已合格，得分：{score}"
+            self.feedback.completed(f"已合格，得分：{score}")
+            return self.finish(f"已合格，得分：{score}")
         else:
             self.logger.info(f"未合格，得分：{score}")
-            return True, f"未合格，得分：{score}"
+            self.feedback.progress(f"当前得分 {score}，尚未合格")
+            return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         if self.get_prev_output().get("restart_flag", False) and self.course_url:
-            return await self._learn_new_course(self.course_url, self.course_name)
+            return self.migrated_entry((await self._learn_new_course(self.course_url, self.course_name)), entering=True)
         else:
             self.course_url, course_name = await self._get_first_unfinished_course()
             if not self.course_url:
                 self.logger.info("所有课程已学完！")
-                return False, "所有课程已学完！"
+                self.feedback.completed("所选专题全部学完")
+                return self.finish("所选专题全部学完")
             else:
-                return await self._learn_new_course(self.course_url, course_name)
+                return self.migrated_entry((await self._learn_new_course(self.course_url, course_name)), entering=True)
 
     async def _learn_new_course(self, course_url, course_name):
         # 打开新课程
@@ -67,11 +72,11 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
         self.set_output_data("headers", self.headers)
         return True, course_name
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # await self.close_window(self.video_page)
         # await asyncio.sleep(2)
         await self.switch_to_window(self.workspace_page)
-        return True, ""
+        return self.ready()
 
     @retry(retry=retry_if_exception_type(Exception), stop=stop_after_attempt(3), wait=wait_fixed(2))
     async def _get_personal_stage_list(self) -> List:
@@ -117,17 +122,15 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
                 res_json = await response.json()
 
                 if res_json.get("code") != 0 or not res_json.get("success"):
-                    self.logger.error(f"接口返回异常：{res_json}")
-                    break
+                    raise ValueError("课程列表请求失败")
 
                 data = res_json.get("data", {})
                 page_list = data.get("list", [])
-                total_count = data.get("totalCount", 0)
+                total_count = int(data["totalCount"])
                 page_size = data.get("pageSize", 10)
 
                 if not page_list:
-                    self.logger.error(f"第 {current_page} 页无数据，结束")
-                    break
+                    raise ValueError("课程列表为空或不完整")
 
                 all_data.extend(page_list)
                 self.logger.debug(f"第 {current_page} 页获取成功，本页 {len(page_list)} 条，累计 {len(all_data)} 条")
@@ -144,6 +147,8 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
         except Exception as e:
             self.logger.error(f"请求出错：{e}")
             raise
+        if len(all_data) != total_count:
+            raise ValueError("课程列表数量不一致")
         return all_data
 
     @retry(retry=retry_if_exception_type(Exception), stop=stop_after_attempt(3), wait=wait_fixed(2))
@@ -177,6 +182,8 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
                 if pt["title"] == "课程学习":
                     topics_contains_video.append(topic)
                     break
+        if not topics_contains_video:
+            raise ValueError("未取得课程专题")
         target_topics = []
         for topic in topics_contains_video:
             # 排除掉已经合格的课程
@@ -209,12 +216,12 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
             if not res.get("success") or res.get("code") != 0:
                 raise Exception(res.get("msg"))
             data = res.get("data", {})
-            grade = data.get("grade", 0.0)  # 当前得分
-            pass_score = data.get("passScore", 0.0)  # 合格线
+            grade = data["grade"]  # 当前得分
+            pass_score = data["passScore"]  # 合格线
             # dead_line = data.get("deadLineTime")  # 截止时间
 
             # 核心：是否合格
-            is_pass = grade >= pass_score
+            is_pass = float(grade) >= float(pass_score)
 
             # 附加信息
             # info = {
@@ -247,6 +254,8 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
                 course_info = courses[0]
                 break
 
+        if not course_info:
+            return None, None
         course_id = course_info["courseId"]
         course_name = course_info["courseName"]
         category = course_info["category"]
@@ -276,9 +285,14 @@ class JSYXSQEnterCourse(BaseEnterCourseTaskNode):
             if not res.get("success") or res.get("code") != 0:
                 raise Exception(res.get("msg"))
             data = res.get("data", {})
-            grade = data.get("grade", 0.0)  # 当前得分
-            status = data.get("hgStatus")  # 合格线
-            return status, grade
+            grade = data["grade"]  # 当前得分
+            # 字符串 "0" 在 Python 中为真，必须先按平台标记明确判断。
+            marker = str(data["hgStatus"]).strip().lower()
+            if marker not in {"1", "0", "true", "false", "合格", "不合格"}:
+                raise ValueError("平台没有提供明确的合格状态")
+            if not str(grade).strip().replace(".", "", 1).isdigit():
+                raise ValueError("平台没有提供有效成绩")
+            return marker in {"1", "true", "合格"}, grade
         except Exception as e:
             self.logger.error(f"获取成绩失败：{e}")
             raise

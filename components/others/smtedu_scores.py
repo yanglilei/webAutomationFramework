@@ -8,6 +8,9 @@ from playwright.async_api import Page
 from src.frame.base.base_task_node import BasePYNode
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEDUScores(BasePYNode):
     """
@@ -26,7 +29,7 @@ class SMTEDUScores(BasePYNode):
     user_id: str = ""
     auth_headers: Dict = field(default_factory=dict)
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         headers = self.get_prev_output().get("headers")
         self.auth_headers = headers if headers else {}
 
@@ -34,7 +37,7 @@ class SMTEDUScores(BasePYNode):
         self.project_id = await self.get_project_id()
         if not self.project_id:
             self.logger.error("未找到项目ID")
-            return False
+            return self.fail(self.node_result.get("error_msg") or "节点执行失败")
         project_url = self.PROJECT_URL_TMPL % self.project_id
         await self.open_in_new_window(project_url)
         await asyncio.sleep(3)
@@ -203,10 +206,19 @@ class SMTEDUScores(BasePYNode):
 
         score_ = f"完成进度：{train_progress if train_progress else '未报名'}，考试分数：{exam_score}"
 
+        # Excel 沿用原有格式，反馈仅包含实际读数。未出分不能推断为零分。
+        parts = []
+        if train_progress not in (None, "", "获取失败"):
+            parts.append(f"完成进度 {train_progress}")
+        if train_exam_ids and finished_info.get(exam_id) not in (None, ""):
+            parts.append(f"考试分数 {exam_score}")
+        if parts:
+            self.feedback.progress("，".join(parts))
         self.logger.info(score_)
-        self.user_manager.update_record_by_username(self.username, {5: score_})
+        if self.user_manager:
+            self.user_manager.update_record_by_username(self.username, {5: score_})
 
-        return True
+        return self.ready()
 
     async def _get_finished_info(self):
         # 获取课程的完成情况

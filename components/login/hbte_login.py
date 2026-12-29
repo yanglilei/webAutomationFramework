@@ -6,9 +6,12 @@ from src.frame.base.base_login_node import BaseLoginTaskNode
 from src.utils import MyDdddOcr
 
 
+from src.frame.base.node_result import Decision
+
+
 class HBTELoginTaskNode(BaseLoginTaskNode):
 
-    async def do_login(self) -> Tuple[bool, str]:
+    async def do_login(self) -> "Decision":
         ret = True, "登录成功"
         retry_count = 20
         while retry_count > 0:
@@ -16,7 +19,7 @@ class HBTELoginTaskNode(BaseLoginTaskNode):
             username_input = await self.get_elem_with_wait_by_xpath(10, "//input[@name='id_number']")
             if not username_input:
                 self.logger.error("用户名输入框的位置超时了[10秒]，请检查网络")
-                return False, "用户名输入框的位置超时了[10秒]"
+                return self.fail("用户名输入框的位置超时了[10秒]")
 
             # 设置用户名
             await username_input.clear()
@@ -82,4 +85,4 @@ class HBTELoginTaskNode(BaseLoginTaskNode):
         else:
             self.logger.error(f"用户【{self.username_showed}】验证码验证失败（达到重试最大次数 {retry_count} 次），人工介入检查" )
             ret = False, "验证码过不了"
-        return ret
+        return self.migrated_login((ret))

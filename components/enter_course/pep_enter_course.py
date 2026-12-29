@@ -6,18 +6,21 @@ from src.frame.base import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
-class PEPEnterCourse(BaseEnterCourseTaskNode):
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
-        return True, ""
+from src.frame.base.node_result import Decision
 
-    async def enter_course(self) -> Tuple[bool, str]:
+
+class PEPEnterCourse(BaseEnterCourseTaskNode):
+    async def prepare_before_first_enter_course(self) -> "Decision":
+        return self.ready()
+
+    async def enter_course(self) -> "Decision":
         subject_ids = await self.get_subjects()
         if not subject_ids:
-            return False, "获取科目失败！"
-        return await self._enter_courses(subject_ids)
+            return self.fail("获取科目失败！")
+        return self.migrated_entry((await self._enter_courses(subject_ids)), entering=True)
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
-        return True, ""
+    async def handle_after_course_finished(self) -> "Decision":
+        return self.ready()
 
     async def get_subjects(self):
         elements = await self.get_elems_with_wait_by_xpath(10,

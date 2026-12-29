@@ -14,6 +14,9 @@ from src.frame.base import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass
 class StudyParam:
     inner_username: str = ""
@@ -81,26 +84,26 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
             response_json = await response.json()
             self.all_projects = response_json.get("data")
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         self.headers = self.get_prev_output().get("headers", {})
         self.all_projects = self.get_prev_output().get("all_projects", {})
         self.project_name = self.node_config.get("node_params", {}).get("project_name", "")
         self.target_project_info = {}
-        return True, ""
+        return self.ready()
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         project_url = await self._get_project_first_project()
         if not project_url:
-            return False, "项目URL获取失败！"
-        status, course_name = await self._enter_first_unfinished_course(project_url)
-        if not status:
-            return False, "无未完成的课程！"
+            return self.fail("项目URL获取失败！")
+        result = await self._enter_first_unfinished_course(project_url)
+        if result.action != "entered":
+            return result
 
         self.set_output_data("course_page", self.course_page)
         await self.close_other_windows(self.course_page)
-        return True, course_name
+        return result
 
-    async def _enter_first_unfinished_course(self, project_url: str) -> tuple[bool, str]:
+    async def _enter_first_unfinished_course(self, project_url: str) -> Decision:
         await self.open_in_new_window(project_url)
         if project_url.startswith("https://study.enaea.edu.cn"):
             # 旧版学习公社的项目
@@ -114,14 +117,13 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
             # 不能解析的项目类型
             self.logger.error("不能解析的项目类型")
             self.project_type = 0
-            return False, "不能解析的项目类型"
+            return self.fail("不能解析的项目类型")
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # target_score, finished_score = await self._get_progress_v2(self.study_params.get("inner_username"), self.study_params.get("circle_id"), self.study_params.get("syllabus_id"))
-        # if finished_score >= target_score:
+        # if target_score > 0 and finished_score >= target_score:
         #     self.logger.info(f"已学完，目标时间：{target_score}，完成时间：{finished_score}！")  # 已学完，达到目标时间：100.0！
-        #     return False, "已学完"
-        return True, ""
+        return self.ready()
 
     async def _get_project_first_project(self):
         # 没有指定项目名称，则选择第一个项目
@@ -185,7 +187,7 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
                 break
 
         if not target_item:
-            return False, "所有课程已完成！"
+            return self.finish("没有找到待学课程，需核对课程列表")
 
         # view_button = await self.get_elem_with_wait_by_xpath(10, f"(//div[@class='kc']//a[@class='btnBig2'])[1]")
         btn_view = await self.get_relative_elem_by_xpath(target_item, ".//a[@class='btnBig2']")
@@ -206,9 +208,10 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
                                        type=course_type)
         # target_score, finished_score = await self._get_progress_v2(self.study_params.get("inner_username"), self.study_params.get("circle_id"), self.study_params.get("syllabus_id"), self.study_params.get("type"))
         target_score, finished_score = await self._get_progress_v2(f"{base_url}/{href_str}", self.study_params)
-        if finished_score >= target_score:
+        if target_score > 0 and finished_score >= target_score:
             self.logger.info(f"已学完，目标时间：{target_score}，完成时间：{finished_score}！")  # 已学完，达到目标时间：100.0！
-            return False, "已学完"
+            self.feedback.completed("达到目标学时")
+            return self.finish("达到目标学时")
 
         while True:
             course_url, course_name = await self._get_first_course_info(self.study_params)
@@ -222,8 +225,8 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
                 # 没有课程，可能要选课
                 if not await self._choose_optional_course(circle_id, syllabus_id):
                     self.logger.error("课程时间未满足，且没有可选的课程，人工介入检查！")
-                    return False, "无可学的课程！"
-        return True, course_name
+                    return self.finish("当前无可学课程")
+        return self.entered(course_name)
 
     async def _get_first_course_info(self, study_params: StudyParam):
         course_info = await self._get_unfinished_course_info_study(study_params.inner_username, study_params.circle_id,
@@ -282,7 +285,7 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
 
         if not target_course:
             self.logger.info("所有课程已完成！")
-            return False, "所有课程已完成！"
+            return self.finish("没有找到待学课程，需核对课程列表")
 
         if "必修课" in target_module["name"]:
             path_name = "requiredCourse"
@@ -295,7 +298,7 @@ class EstudyEnterCourse(BaseEnterCourseTaskNode):
             target_course['course_id'], self.target_project_info['business_id'])
         await self.open_in_new_window(course_url_tmpl)
         self.course_page = self.get_current_page()
-        return True, target_course["course_name"]
+        return self.entered(target_course["course_name"])
 
     async def wait_for_project_info(self, timeout=20):
         """

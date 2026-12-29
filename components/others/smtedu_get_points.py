@@ -10,6 +10,9 @@ from src.utils.smtedu_sign_utils import SMTEduSignUtils, RequestMethod
 from src.utils.utils import calculate_request_times, random_int_exclude_values
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class SMTEDUGetPoints(BasePYNode):
     """
@@ -71,7 +74,7 @@ class SMTEDUGetPoints(BasePYNode):
                 self.sdp_app_id = request.headers.get("sdp-app-id")
                 self.user_agent = request.headers.get("user-agent")
 
-    async def execute(self, context: Dict) -> bool:
+    async def execute(self, context: Dict) -> "Decision":
         # 进入到我的收藏页面
         await self.load_url("https://basic.smartedu.cn/user/myFavorite")
         # 获取用户签名信息
@@ -96,10 +99,12 @@ class SMTEDUGetPoints(BasePYNode):
         else:
             self.logger.warning(f"❌ 积分没有增加！总积分：{self.previous_total_points} -> {self.current_total_points}")
 
+        if self.current_total_points is not None:
+            self.feedback.progress(f"当前积分 {self.current_total_points}")
         if self.user_manager:
             self.user_manager.update_record_by_username(self.username, {2: self.current_total_points})
             self.logger.info(f"✅ 更新用户积分成功！积分：{self.current_total_points}")
-        return True
+        return self.ready()
 
     def set_up(self):
         # 关键步骤：给上下文绑定 response 监听事件

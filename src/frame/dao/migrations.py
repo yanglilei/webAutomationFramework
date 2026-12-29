@@ -164,10 +164,20 @@ def _local_template_status(conn, logger):
         AND NOT EXISTS (SELECT 1 FROM tb_crm_template_origin o WHERE o.template_id=t.id AND o.formal=1)""")
 
 
+def _latest_feedback(conn, logger):
+    """每次执行每个任务一行，删除批次时一并回收。只存脱敏账号。"""
+    conn.execute("""CREATE TABLE IF NOT EXISTS tb_latest_feedback (
+        id INTEGER PRIMARY KEY, batch_no TEXT NOT NULL REFERENCES tb_task_batch(batch_no) ON DELETE CASCADE,
+        action_id INTEGER NOT NULL, task_id TEXT NOT NULL UNIQUE, account TEXT NOT NULL,
+        execution TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL,
+        step TEXT NOT NULL, sampled_at TEXT NOT NULL, revision INTEGER NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_latest_feedback_batch ON tb_latest_feedback(batch_no,action_id,status)")
+
+
 MIGRATIONS = (
     _protect_config, _batch_configuration, _workflow_layout, _release_guard, _crm_versions,
     _crm_installations, _component_versions, _project_metadata, _node_versions, _component_details,
-    _local_template_status, _node_fields,
+    _local_template_status, _node_fields, _latest_feedback,
 )
 
 

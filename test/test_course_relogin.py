@@ -48,7 +48,7 @@ class Enter(BaseEnterCourseTaskNode):
             self.context.actions.pop(0)
             return False, "旧插件会话失效"
         if self.context.actions[0] == "done":
-            return False, "已完成"
+            return self.all_courses_completed()
         self.set_output_data("course_page", self.previous_course_page)
         return True, "待完成课程"
 '''

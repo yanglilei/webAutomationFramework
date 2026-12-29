@@ -5,6 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from src.frame.services.crm_inventory import Inventory
+from src.frame.services.remote_policy import heartbeat_policy
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -387,15 +388,31 @@ class ConnectionWorker(QThread):
                 elif getattr(run, "acknowledged", 0):
                     cancel = run.cancel_requested.is_set()
                     self.outbox.append("/events", self.event(run, run.acknowledged+1,"stopped" if cancel else "finished",
-                                       **({} if cancel else run.result)))
+                                       **({"feedback":run.observation} if cancel else run.result)))
+                elif "login_interval" in run.assignment:
+                    # Installation changed before 'started'. Close the lease without opening a browser.
+                    self.outbox.append("/events", self.event(run, 1, "stopped"))
                 else:
                     return
                 run.terminal_queued = True
             except Exception:
                 self.status.emit("执行结果保存失败，等待重新同步")
 
+    def confirm_launch(self, run):
+        # Enqueue before any terminal result, even for tasks that finish within a heartbeat.
+        with run.event_lock:
+            if not run.allowed() or run.finished.is_set() or getattr(run, "terminal_queued", False):
+                raise BusinessException("任务已停止")
+            if run.on_launch is not None:
+                event = self.event(run, run.acknowledged + 1, "launch_confirmed")
+                self.outbox.append("/events", event)
+                run.acknowledged += 1
+                run.on_launch = None
+
     def handle_assignment(self, protocol, assignment, bindings, requested_at):
         run = RemoteRun(assignment, requested_at)
+        if assignment.get("confirm_launch"):
+            run.on_launch = self.confirm_launch
         run.components = self.components
         run.on_finished = self.persist_terminal
         self.active[assignment["attempt_id"]] = run
@@ -511,6 +528,9 @@ class ConnectionWorker(QThread):
 
     def run(self):
         protocol = None
+        feedback_pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix="crm-feedback")
+        sending = None
+        feedback_protocol = None
         inventory_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crm-inventory")
         watcher = threading.Thread(target=self.watch_leases, daemon=True)
         watcher.start()
@@ -522,6 +542,7 @@ class ConnectionWorker(QThread):
                 self.status.emit("未绑定")
                 return
             protocol = Protocol(profile["address"], profile["token"])
+            feedback_protocol = Protocol(profile["address"], profile["token"])
             if profile.get("local_paused"):
                 self.paused_intake.set()
             self.connection_profile = profile
@@ -550,7 +571,7 @@ class ConnectionWorker(QThread):
                             self.status.emit("接单设置未能保存，重启后请核对")
                     response = protocol.post("/heartbeat", dict(protocol=1, software_version=self.software_version,
                         local_paused=paused, resources=snapshot,
-                        catalog=True, inventory=2, delivery=1, template_schema=3, stamp=self.stamp, available=free if self.sent is not None else 0,
+                        catalog=True, inventory=2, delivery=1, feedback_protocol=3, **heartbeat_policy(), stamp=self.stamp, available=free if self.sent is not None else 0,
                         leases=[dict(attempt_id=pk, lease=r.assignment["lease"])
                                 for pk, r in list(self.active.items()) if not r.stop_requested.is_set()],
                         local_leases=[dict(local_id=pk, lease=r.lease)
@@ -581,6 +602,10 @@ class ConnectionWorker(QThread):
                             run.stop()
                             self.manager.stop_remote(run.batch_no)
                     self.process_commands(protocol, response.get("commands", []))
+                    if sending is None or sending.done():
+                        if sending and sending.exception():
+                            self.status.emit("进度暂未同步，将在下次心跳重试")
+                        sending = feedback_pool.submit(send_feedback, feedback_protocol, list(self.active.values()))
                     summary = (f"托管版本 {len(bindings)} 个" if self.modern else "请升级 CRM 以启用独立接单")
                     if response.get("resource_conflict"):
                         summary += " · 账号占用冲突，请核对其他设备"
@@ -620,6 +645,9 @@ class ConnectionWorker(QThread):
             self.shutdown.set()
             watcher.join()
             inventory_pool.shutdown(wait=True, cancel_futures=True)
+            feedback_pool.shutdown(wait=True, cancel_futures=True)
+            if feedback_protocol:
+                feedback_protocol.close()
             self.connection_profile = None
             for run in [*list(self.active.values()), *list(self.local_active.values())]:
                 run.stop()
@@ -635,3 +663,64 @@ class ConnectionWorker(QThread):
                     pass
             if protocol:
                 protocol.close()
+
+
+def send_feedback(protocol, runs):
+    """批量发送在线账号的最新反馈，每台设备每批最多 50 个账号。"""
+    pending = {}
+    for run in runs:
+        if not isinstance(run, RemoteRun):
+            continue
+        with run.event_lock:
+            if (run.finished.is_set() or not run.allowed()
+                    or run.observation.get("seq",0)<=max(run.sent_feedback, getattr(run,"rejected_feedback",0)) or run.next_feedback>time.monotonic()):
+                continue
+            pk = run.assignment["attempt_id"]
+            pending[pk] = (run, dict(run.observation,attempt_id=pk,lease=run.assignment["lease"]))
+    # 以 requests 的默认 JSON 转义方式计费。中文和 emoji 可能占多个转义字节。
+    batches, batch, size = [], [], 16
+    for _, item in pending.values():
+        cost = len(json.dumps(item, ensure_ascii=True).encode()) + 2
+        if batch and (len(batch) >= 50 or size + cost > 256 * 1024):
+            batches.append(batch)
+            batch, size = [], 16
+        batch.append(item)
+        size += cost
+    if batch:
+        batches.append(batch)
+    failed = False
+    for items in batches:
+        try:
+            result = protocol.post("/feedback", {"items": items})
+        except Exception:
+            # 故障时不确认，保留最新值。避免首批故障导致后续账号一直无法上报。
+            result = {}
+            failed = True
+        confirmed = {tuple(pair) for pair in result.get("ack", [])}
+        rejected = {tuple(pair) for pair in result.get("rejected", [])}
+        for sent in items:
+            pk, seq = sent["attempt_id"], sent["seq"]
+            run, _ = pending[pk]
+            with run.event_lock:
+                if (pk, seq) in confirmed:
+                    run.sent_feedback = seq
+                    delay = 24
+                elif (pk, seq) in rejected:
+                    # 永久无效的样本不再重试，但其后新产生的样本仍正常发送。
+                    run.rejected_feedback = seq
+                    delay = 0
+                else:
+                    delay = 10
+                # 请求期间仍在采集。普通进度继续合并，新的结论和节点切换优先发送。
+                current = run.observation
+                point = current.get("point", {})
+                previous = sent.get("point", {})
+                if current.get("seq") == seq or (
+                        point.get("status") in ("learning", "in_progress")
+                        and point.get("step") == previous.get("step")
+                        and current.get("issue") == sent.get("issue")
+                        and current.get("login") == sent.get("login")
+                        and current.get("held") == sent.get("held")):
+                    run.next_feedback = time.monotonic() + delay
+    if failed:
+        raise RuntimeError("部分进度暂未同步")

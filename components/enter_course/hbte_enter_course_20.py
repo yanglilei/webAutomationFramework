@@ -12,6 +12,9 @@ from src.frame.base.base_enter_course_node import BaseEnterCourseTaskNode
 from src.frame.common.exceptions import BusinessException
 
 
+from src.frame.base.node_result import Decision
+
+
 @dataclass(init=False)
 class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
     """
@@ -42,7 +45,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
         self.excluded_courses = []
         self.chapter_name_list = []
 
-    async def prepare_before_first_enter_course(self) -> Tuple[bool, str]:
+    async def prepare_before_first_enter_course(self) -> "Decision":
         # self.main_window_url = "https://office.teacher.com.cn/views/learningViews/myOffice/index.html"
         # await self.open_in_new_window(self.main_window_url)
         # await self.load_url("https://mingshi8.hbte.com.cn/index.php/Home/Project/index.html")
@@ -70,7 +73,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
         self.main_window_url = await self.get_current_url()
         await self.switch_subject_to_20()
         # await self.js_click(tab_new_class)
-        return True, ""
+        return self.ready()
 
         # if await self._is_passed():
         #     # 学习通过了，无需学习
@@ -88,7 +91,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
         #     # self._init_course_type()
         #     return True, ""
 
-    async def handle_after_course_finished(self) -> Tuple[bool, str]:
+    async def handle_after_course_finished(self) -> "Decision":
         # 排除掉这个课程
         self.excluded_courses.append(self.course_name)
         if btn_go_back := await self.get_elem_by_css("div.goback_href"):
@@ -105,7 +108,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
             await self.switch_to_window_by_url_key(self.main_window_url)
             await self.refresh()
             await self.switch_subject_to_20()
-        return True, ""
+        return self.ready()
 
     async def switch_subject_to_20(self):
         tab_new_class = await self.get_elem_with_wait_by_xpath(20,
@@ -128,12 +131,12 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
         btn_enter_project = await self.get_elem_with_wait_by_xpath(20, "//a[@id='tiao']")
         await self.js_click(btn_enter_project)
 
-    async def enter_course(self) -> Tuple[bool, str]:
+    async def enter_course(self) -> "Decision":
         # 获得第一个未读的课程
         course = await self._get_pub_first_course()
         if not course:
             self.logger.info("用户【%s】没有未学习的课程，准备退出" % self.username_showed)
-            return False, f"{self.course_type.split('|')[0]}已学完"
+            return self.finish("未找到可继续学习的专题，请核对列表")
         # 展开章节，让课程元素可见
         if not await course.is_visible():
             try:
@@ -163,7 +166,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
             await self.js_click(course)
         except Exception:
             self.logger.exception(f"用户【{self.username_showed}】点击进入课程【{course_name}】失败")
-            return False, "点击进入课程失败"
+            return self.fail("点击进入课程失败")
         else:
             await asyncio.sleep(2)
             await self.switch_to_latest_window()
@@ -173,7 +176,7 @@ class HBTEEnterCourseTaskNode(BaseEnterCourseTaskNode):
                 await asyncio.sleep(1)
                 max_retry_count -= 1
                 await self.switch_to_latest_window()
-        return True, course_name
+        return self.entered(course_name)
 
     async def handle_prev_output(self, prev_output: Dict[str, Any]):
         project_code = prev_output.get("project_code", "")
