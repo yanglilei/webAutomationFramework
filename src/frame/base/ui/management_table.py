@@ -119,6 +119,8 @@ class TablePagination(QHBoxLayout):
 
 class _CheckDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
+        if index.data(Qt.CheckStateRole) is None:
+            return super().paint(painter, option, index)
         check = QStyleOptionViewItem(option)
         self.initStyleOption(check, index)
         style = check.widget.style()
@@ -184,13 +186,14 @@ class ManagementTable(QTableWidget):
         self.setColumnWidth(self.columnCount() - 1, 108)
         self.position_page_check()
 
-    def add_row_actions(self, row):
+    def add_row_actions(self, row, *, view=None):
         cell = QWidget()
         cell.setObjectName("managementRowActions")
         actions = QHBoxLayout(cell)
         actions.setContentsMargins(3, 1, 3, 1)
         actions.setSpacing(4)
-        self.setCellWidget(row, self.columnCount() - 1, cell)
+        target = self if view is None else view
+        target.setIndexWidget(self.model().index(row, self.columnCount() - 1), cell)
         return actions
 
     def position_page_check(self):

@@ -2,7 +2,9 @@
 from unittest.mock import Mock, patch
 
 import pytest
-from PyQt5.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox
+from PyQt5.QtCore import Qt
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QDialog, QMessageBox
 
 from src.frame.common.exceptions import BusinessException
 from src.frame.dao import base_db
@@ -84,7 +86,7 @@ def test_node_page_add_and_edit_use_visual_parameters(app, tmp_path, monkeypatch
     login_path = "components/versions/test_login/1.0.0/component.py"
     monitor_path = "components/versions/test_monitor/1.0.0/component.py"
     with patch.object(BaseTableWidget, "first_load_data"), patch.object(QDialog, "exec_"), \
-            patch.object(QMessageBox, "warning") as warning, patch.object(QInputDialog, "getItem") as pick:
+            patch.object(QMessageBox, "warning") as warning:
         page = NodePage()
         page.do_add_one = Mock()
         page.render_add_dialog(page.get_add_metadata())
@@ -93,16 +95,16 @@ def test_node_page_add_and_edit_use_visual_parameters(app, tmp_path, monkeypatch
         code_column = next(i for i, header in enumerate(page._table_headers) if header.field_name == "code")
         assert page.table.isColumnHidden(code_column)
         fields["name"].widget.setText("测试登录")
-        component = fields["component_path"].widget
-        assert component.path_input.isReadOnly()
-        assert component.select_button.text() == "选择组件"
+        selector = fields["component_path"].widget
+        assert selector.currentIndex() == -1
         assert not fields["type"].widget.isEnabled()
         assert fields["type"].widget.currentData() is None
-        pick.return_value = ("", False)
-        component.select_button.click()
-        assert not component.path_input.text()
-        pick.return_value = ("登录组件 · test_login V1.0.0", True)
-        component.select_button.click()
+        selector.showPopup()
+        selector._search.setText("不存在的组件")
+        QTest.keyClick(selector._search, Qt.Key_Return)
+        assert fields["component_path"].value_getter() is None
+        selector._search.setText("登录")
+        QTest.keyClick(selector._search, Qt.Key_Return)
         editor = fields["node_params"].widget
         assert "login_url" in editor.fixed
         editor.toggle_mode()
@@ -117,9 +119,12 @@ def test_node_page_add_and_edit_use_visual_parameters(app, tmp_path, monkeypatch
         assert node["code"].startswith("node_")
         assert page.get_records({"code": node["code"]}, page_size=10)[1] == 1
 
+        # 登记新版后，复制和编辑仍应选中原节点绑定的版本。
+        component_library.register("登录组件", b"# login v2", [], dict(spec, version="2.0.0"))
         page.get_selected_rows = Mock(return_value=[node])
         page.copy_node()
         assert "code" not in page.add_fields
+        assert page.add_fields["component_path"].widget.currentText() == "登录组件 · test_login V1.0.0"
         assert page.add_fields["component_path"].value_getter() == login_path
         assert page.add_fields["name"].widget.text() == "测试登录（副本）"
         assert page.add_fields["node_params"].value_getter() == {"nested":{"items":[False,0]}}
@@ -127,22 +132,37 @@ def test_node_page_add_and_edit_use_visual_parameters(app, tmp_path, monkeypatch
         copy_id = page.get_add_one_callable()(page.do_add_one.call_args.args[0])
         assert db.node_dao.get_by_id(copy_id)["code"] != node["code"]
         page.do_update = Mock()
+        page.render_edit_dialog(0, dict(node, component_path="components/legacy.py"), page.get_edit_metadata())
+        selector = page.edit_fields["component_path"].widget
+        assert selector.currentIndex() == -1
+        assert selector.placeholderText() == "请选择已登记的组件版本"
+        page.save_edited_data(node_id)
+        page.do_update.assert_not_called()
+        warning.assert_called_once()
+        warning.reset_mock()
+
         page.render_edit_dialog(0, node, page.get_edit_metadata())
         fields = page.edit_fields
         assert fields["code"].widget.isReadOnly()
         assert fields["code"].widget.text() == node["code"]
         editor = fields["node_params"].widget
-        component = fields["component_path"].widget
-        pick.return_value = ("监视组件 · test_monitor V1.0.0", True)
+        selector = fields["component_path"].widget
+        assert selector.currentData() == login_path
+        selector.showPopup()
+        selector._search.setText("TEST_MONITOR")
+        assert selector._results.model().rowCount() == 1
         editor.toggle_mode()
         editor.raw.setPlainText("{")
-        component.select_button.click()
-        assert component.path_input.text() == login_path
+        QTest.keyClick(selector._search, Qt.Key_Return)
+        assert selector.currentData() == login_path
+        assert fields["component_path"].value_getter() == login_path
         assert fields["type"].widget.currentData() == "login"
         editor.raw.setPlainText('{"nested":{"items":[false,0]}}')
         editor.toggle_mode()
-        component.select_button.click()
-        assert component.path_input.text() == monitor_path
+        selector.showPopup()
+        selector._search.setText("监视组件")
+        QTest.keyClick(selector._search, Qt.Key_Return)
+        assert selector.currentData() == monitor_path
         assert fields["type"].widget.currentData() == "monitor"
         assert set(editor.fixed) == {"poll_interval", "max_poll_times", "nested"}
         editor.fixed["poll_interval"].editor.editor.editor.setValue(15)
@@ -154,6 +174,12 @@ def test_node_page_add_and_edit_use_visual_parameters(app, tmp_path, monkeypatch
         assert db.node_dao.get_by_id(node_id)["node_params"] == {"nested":{"items":[False,0]}}
         assert db.node_dao.get_by_id(revision)["node_params"] == {
             "nested": {"items": [False, 0]}, "poll_interval": 15}
+        assert db.node_dao.get_by_id(revision)["component_path"] == monitor_path
         assert db.node_dao.get_by_id(revision)["type"] == "monitor"
         assert db.node_dao.get_by_id(revision)["series_code"] == node["code"]
+        monkeypatch.setattr(component_library, "versions", lambda: [])
+        page.render_add_dialog(page.get_add_metadata())
+        selector = page.add_fields["component_path"].widget
+        assert not selector.isEnabled()
+        assert selector.placeholderText() == "请先到组件管理登记组件版本"
         page.close()

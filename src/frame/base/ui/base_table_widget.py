@@ -566,7 +566,7 @@ class BaseTableWidget(QWidget):
 
             # 根据最新元数据创建组件
             field = self._create_add_widget_with_metadata(field_name, "", metadata)
-            if field and field.widget:
+            if field and field.widget is not None:
                 if not field.visible:
                     continue
                 widget = field.widget
@@ -1821,7 +1821,7 @@ class BaseTableWidget(QWidget):
 
             # 根据字段类型+最新元数据创建对应组件
             field = self._create_edit_widget_with_metadata(field_name, field_value, metadata)
-            if field and field.widget:
+            if field and field.widget is not None:
                 if not field.visible:
                     continue
                 widget = field.widget

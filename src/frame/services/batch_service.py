@@ -15,6 +15,9 @@ from src.frame.services.template_service import require_local
 from src.frame.services.user_import_service import account_digest, review_excel
 
 
+BATCH_STATUS_LABELS = {0: "待运行", 1: "已提交/运行中", 2: "已结束", 3: "已取消"}
+
+
 def write_defaults(conn, template_id, updates, node_updates, scope):
     if scope not in (GLOBAL, TEMPLATE):
         return

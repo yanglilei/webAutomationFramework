@@ -27,10 +27,27 @@ class Observations:
         self.node = node
         self.log_time = None
         self.last_issue = None
-        definition = getattr(node, 'node_config', {}).get("component_definition")
+        self.spec = self._feedback_spec(node)
+
+    @staticmethod
+    def _feedback_spec(node):
+        """按本次实际加载的组件选择反馈协议，不改写节点定义或批次快照。"""
+        config = getattr(node, "node_config", {})
+        path = config.get("component_path")
+        remote = getattr(node, "task_config", {}).get("remote_run")
+        if path and not remote and not config.get("archive_digest"):
+            from src.frame.services.component_library import is_development_file
+
+            # 从版本库切回开发源码后，旧快照仍可能声明 learning 或 mode=none。
+            # 本地源码直接提交文本。只覆盖反馈协议，保留组件的业务字段和默认值。
+            if is_development_file(path):
+                return TEXT_SPEC
+
+        # 归档、CRM 托管组件和来源不明的旧节点继续按各自保存的协议校验。
+        definition = config.get("component_definition")
         if isinstance(definition, str):
             definition = json.loads(definition)
-        self.spec = (definition or {}).get("feedback")
+        return (definition or {}).get("feedback")
 
     def post(self, **values):
         callback = getattr(self.node.user_manager, "observe", None)
@@ -125,6 +142,10 @@ class Observations:
             try:
                 check(self.spec, status, details)
             except (ValueError, TypeError):
+                # 轮询可能连续失败。只提示一次，避免把反馈原文、账号等写进日志。
+                if self.last_issue != "invalid_data":
+                    self.node.logger.warning("忽略无效反馈，请核对组件版本及其声明的状态和详情字段")
+                self.last_issue = "invalid_data"
                 self.post(issue="invalid_data")
                 return
         self.last_issue = None

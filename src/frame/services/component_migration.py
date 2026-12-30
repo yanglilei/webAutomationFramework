@@ -208,7 +208,7 @@ def _scan(conn, root, mapping, allowed=()):
         ORDER BY m.id"""):
         bindings[row["node_id"]].append(row)
     versions = [dict(row, definition=json.loads(row["definition"]), pins=json.loads(row["pins"]))
-                for row in conn.execute("SELECT * FROM tb_component_version ORDER BY id")]
+                for row in conn.execute("SELECT * FROM tb_component_version WHERE deleted_at IS NULL ORDER BY id")]
     registered = {row["component_path"] for row in versions}
 
     def source_for(path):

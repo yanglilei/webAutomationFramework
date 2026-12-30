@@ -2,8 +2,8 @@ import json
 from functools import partial
 from typing import List, Tuple, Dict, Callable
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import QLabel, QHBoxLayout, QLineEdit, QInputDialog, QMessageBox, QWidget, QPushButton
+from PyQt5.QtCore import QSignalBlocker, Qt, pyqtSignal
+from PyQt5.QtWidgets import QComboBox, QLabel, QMessageBox, QWidget, QPushButton
 
 from src.frame.base.ui.base_table_widget import BaseTableWidget, EditableField, BaseAsyncImportWorker, TableHeader, \
     QueryField
@@ -12,6 +12,7 @@ from src.frame.dao.base_db import config_object
 from src.frame.dao.db_manager import db
 from src.ui.widgets.desktop_style import style_table_filters
 from src.ui.widgets.node_params_editor import NodeParamsEditor
+from src.ui.widgets.searchable_combo_box import SearchableComboBox
 from src.frame.services import component_library
 
 
@@ -33,6 +34,9 @@ class AsyncImportWorker(BaseAsyncImportWorker):
     def validate_row(self, data):
         """基础数据验证（可扩展）"""
         return True
+
+
+COMPONENT_DEFINITION_ROLE = Qt.UserRole + 1
 
 
 class NodePage(BaseTableWidget):
@@ -163,19 +167,23 @@ class NodePage(BaseTableWidget):
 
     @staticmethod
     def _component_field(value):
-        container = QWidget()
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        path = QLineEdit(value)
-        path.setReadOnly(True)
-        path.setPlaceholderText("选择组件后自动填入")
-        layout.addWidget(path, 1)
-        library = QPushButton("选择组件")
-        library.setAutoDefault(False)
-        layout.addWidget(library)
-        container.path_input = path
-        container.select_button = library
-        return EditableField("component_path", "text", widget=container, value_getter=path.text)
+        selector = SearchableComboBox("组件名称、编码或版本")
+        selector.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        selector.setMinimumContentsLength(24)
+        for row in component_library.versions():
+            label = f"{row['component_name']} · {row['code']} V{row['version']}"
+            selector.addItem(label, row["component_path"])
+            selector.setItemData(selector.count() - 1, row["definition"], COMPONENT_DEFINITION_ROLE)
+
+        selector.setCurrentIndex(selector.findData(value))
+        if not selector.count():
+            selector.setPlaceholderText("请先到组件管理登记组件版本")
+            selector.setEnabled(False)
+        elif value and selector.currentIndex() < 0:
+            selector.setPlaceholderText("请选择已登记的组件版本")
+        else:
+            selector.setPlaceholderText("选择组件")
+        return EditableField("component_path", "select", widget=selector, value_getter=selector.currentData)
 
     def _create_add_widget_with_metadata(self, field_name, value, metadata):
         source = getattr(self, "copy_from", None)
@@ -215,18 +223,13 @@ class NodePage(BaseTableWidget):
     def _params_field(metadata, value, fields, *, editing=False, received=None):
         type_combo = fields["type"].widget
         type_combo.setEnabled(False)
-        component = fields["component_path"].widget
-        path = component.path_input
-        spec = None
-        if path.text():
-            spec = next((r["definition"] for r in component_library.versions()
-                         if r["component_path"] == path.text()), None)
-            if spec:
-                type_combo.setCurrentIndex(type_combo.findData(spec["kind"]))
-            elif editing and received:
-                spec = config_object(received, "组件定义")
-            elif not editing:
-                path.clear()
+        selector = fields["component_path"].widget
+        selected_index = selector.currentIndex()
+        spec = selector.currentData(COMPONENT_DEFINITION_ROLE)
+        if spec:
+            type_combo.setCurrentIndex(type_combo.findData(spec["kind"]))
+        elif editing and received:
+            spec = config_object(received, "组件定义")
         field = metadata["node_params"]
         editor = NodeParamsEditor(type_combo.currentData(), value, component=spec)
         if editing:
@@ -235,22 +238,19 @@ class NodePage(BaseTableWidget):
         field.widget = editor
         field.value_getter = editor.value
 
-        def select_version():
-            rows = component_library.versions()
-            if not rows:
-                QMessageBox.information(component, "组件", "请先到组件管理登记组件版本")
+        def select_version(index):
+            nonlocal selected_index
+            if index < 0:
                 return
-            labels = [f"{r['component_name']} · {r['code']} V{r['version']}" for r in rows]
-            current = next((i for i, row in enumerate(rows) if row["component_path"] == path.text()), 0)
-            selected, ok = QInputDialog.getItem(component, "选择组件", "已存档组件", labels, current, False)
-            if not ok:
+            definition = selector.itemData(index, COMPONENT_DEFINITION_ROLE)
+            if not editor.select_component(definition):
+                with QSignalBlocker(selector):
+                    selector.setCurrentIndex(selected_index)
                 return
-            row = rows[labels.index(selected)]
-            if row["component_path"] != path.text() and editor.select_component(row["definition"]):
-                path.setText(row["component_path"])
-                type_combo.setCurrentIndex(type_combo.findData(row["definition"]["kind"]))
+            selected_index = index
+            type_combo.setCurrentIndex(type_combo.findData(definition["kind"]))
 
-        component.select_button.clicked.connect(select_version)
+        selector.currentIndexChanged.connect(select_version)
         return field
 
     def validate_import_data(self, data):

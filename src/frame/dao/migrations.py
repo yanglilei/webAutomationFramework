@@ -174,10 +174,28 @@ def _latest_feedback(conn, logger):
     conn.execute("CREATE INDEX IF NOT EXISTS ix_latest_feedback_batch ON tb_latest_feedback(batch_no,action_id,status)")
 
 
+def _component_recycle_bin(conn, logger):
+    # 旧表的 UNIQUE(code, version) 也会占用已删除版本号，改为仅约束在用记录。
+    conn.execute("""CREATE TABLE component_version_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, code TEXT NOT NULL COLLATE NOCASE,
+        version TEXT NOT NULL, component_path TEXT NOT NULL UNIQUE, development_path TEXT,
+        definition TEXT NOT NULL, digest TEXT NOT NULL, pins TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, deleted_at TEXT,
+        purge_pending INTEGER NOT NULL DEFAULT 0 CHECK (purge_pending=0 OR deleted_at IS NOT NULL))""")
+    conn.execute("""INSERT INTO component_version_new
+        (id,name,code,version,component_path,development_path,definition,digest,pins,created_at)
+        SELECT id,name,code,version,component_path,development_path,definition,digest,pins,created_at
+        FROM tb_component_version""")
+    conn.execute("DROP TABLE tb_component_version")
+    conn.execute("ALTER TABLE component_version_new RENAME TO tb_component_version")
+    conn.execute("""CREATE UNIQUE INDEX uq_active_component_version
+        ON tb_component_version(code, version) WHERE deleted_at IS NULL""")
+
+
 MIGRATIONS = (
     _protect_config, _batch_configuration, _workflow_layout, _release_guard, _crm_versions,
     _crm_installations, _component_versions, _project_metadata, _node_versions, _component_details,
-    _local_template_status, _node_fields, _latest_feedback,
+    _local_template_status, _node_fields, _latest_feedback, _component_recycle_bin,
 )
 
 

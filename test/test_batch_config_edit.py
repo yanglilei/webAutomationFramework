@@ -35,8 +35,10 @@ def test_main_window_loads_config_tabs_and_running_center_on_demand(batch_model,
         try:
             config = window.config_center_page.findChild(ConfigCenterWidget)
             assert config.tab_widget.currentWidget() is config.tab_quick_create
-            assert config.tab_widget.tabText(1) == "本地模板"
-            assert all(config.tab_widget.widget(index).layout() is None for index in range(1, 5))
+            assert [config.tab_widget.tabText(i) for i in range(config.tab_widget.count())] == [
+                "快速创建", "本地模板", "节点列表", "组件管理", "项目列表", "全局设置"
+            ]
+            assert all(config.tab_widget.widget(index).layout() is None for index in range(1, 6))
             assert window.running_center_page is None
 
             with monkeypatch.context() as context:
@@ -45,9 +47,12 @@ def test_main_window_loads_config_tabs_and_running_center_on_demand(batch_model,
                 assert window.running_label.text() == '状态：运行中'
                 assert window.running_center_page is None
 
-            for index in range(1, 5):
+            for index in range(1, 6):
                 config.tab_widget.setCurrentIndex(index)
                 assert config.tab_widget.currentWidget().layout().count() == 1
+            assert config.tab_widget.widget(3).layout().itemAt(0).widget() is config.components
+            assert config.tab_widget.widget(4).layout().itemAt(0).widget() is config.tab_project_page
+            assert config.tab_widget.widget(5).layout().itemAt(0).widget() is config.tab_data_dict_page
             config.tab_widget.setCurrentIndex(1)
             assert config.tab_widget.currentWidget().layout().itemAt(0).widget() is config.tab_create_task
 

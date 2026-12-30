@@ -71,6 +71,85 @@ def test_offline_local_and_hot_settings(local, monkeypatch):
     manager.update_learning_status.assert_not_called()
 
 
+def test_local_source_ignores_legacy_feedback_in_snapshot(monkeypatch):
+    """节点改回开发路径后，快照仍可能携带旧结构化声明和业务字段。"""
+    from components.monitor_course.teacheredu_monitor_course import TeacherEDUMonitorCourse
+
+    n = node(cls=TeacherEDUMonitorCourse)
+    definition = json.dumps(dict(fields=[{"key": "subject"}],
+                                 feedback=dict(progress=["learning"], result=["course_completed"])))
+    n.node_config.update(component_path=str(Path("components/monitor_course/teacheredu_monitor_course.py").resolve()),
+                         archive_digest=None, component_definition=definition)
+    n.task_config = {"remote_run": None}
+    record = n._task.feedback_record = local_store.FeedbackRecord("batch", 1, "task", "mock")
+    n.course_name = "模拟专题"
+    n._read_minutes = AsyncMock(side_effect=[(1, 45), (2, 45), (None, 45), (3, 45)])
+    n._handle_pause = AsyncMock()
+    n._finish_course = AsyncMock()
+    monkeypatch.setattr(local_store, "interval", 20)
+    clock = Mock()
+    monkeypatch.setattr("src.frame.base.node_result.time", clock)
+
+    async def poll():
+        for second, minutes, logs in [(0, 1, 1), (10, 2, 1), (18, 2, 1), (20, 3, 2)]:
+            clock.monotonic.return_value = second
+            await n.single_poll_monitor()
+            assert record.status == "in_progress"
+            assert record.message == f"【模拟专题】当前进度 {minutes}分钟 / 45分钟"
+            assert record.revision == 1 + minutes
+            assert n.logger.info.call_count == logs
+
+    asyncio.run(poll())
+    n.logger.warning.assert_not_called()
+    assert n.node_config["component_definition"] == definition
+    before = vars(record).copy()
+    n.resolve_decision(n.course_completed())
+    assert vars(record) == before
+
+
+@pytest.mark.parametrize("spec", [{"mode": "none"}, None])
+def test_local_relative_path_uses_text_without_declaration(spec):
+    n = node()
+    n.node_config.update(component_path="components/monitor_course/demo.py",
+                         component_definition={"feedback": spec})
+    record = n._task.feedback_record = local_store.FeedbackRecord("batch", 1, "task", "mock")
+    n.feedback.progress("进度 0%")
+    assert record.message == "进度 0%"
+    n.feedback.completed("已学完")
+    n.resolve_decision(n.all_courses_completed())
+    assert (record.status, record.message) == ("completed", "已学完")
+
+
+@pytest.mark.parametrize("path, pinned, managed", [
+    ("components/versions/legacy/2.0.0/component.py", False, False),
+    ("components/crm_copies/copy/p1/component.py", False, False),
+    ("components/crm_installed/v1/component.py", False, False),
+    ("components/crm_updates/v1/component.py", False, False),
+    ("components/crm_delivery/v1/component.py", False, False),
+    ("components/monitor_course/demo.py", True, False),
+    ("components/monitor_course/demo.py", False, True),
+    ("outside/demo.py", False, False),
+])
+def test_protected_components_keep_structured_feedback(path, pinned, managed):
+    manager = Mock()
+    n = node(manager)
+    n.task_config = {"remote_run": remote() if managed else None}
+    spec = dict(progress=["learning"], result=["course_completed"],
+                details={"minutes": {"label": "已学", "type": "number", "unit": "分钟"}})
+    n.node_config.update(component_path=path, archive_digest="pinned" if pinned else None,
+                         component_definition={"feedback": spec})
+    n.feedback.progress("learning", minutes=5)
+    manager.observe.assert_called_once_with("a", status="learning", details={"minutes": 5}, final=False)
+    for _ in range(2):
+        n.feedback.progress("未经校验的内容")
+    manager.observe.assert_called_with("a", issue="invalid_data")
+    assert n.logger.warning.call_count == 1
+    assert "未经校验的内容" not in str(n.logger.warning.call_args)
+    n.feedback.progress("learning", minutes=6)
+    n.feedback.progress("无效状态")
+    assert n.logger.warning.call_count == 2
+
+
 def test_local_batch_latest_and_replay(local):
     template = db.task_tmpl_dao.add_one(dict(name="测试", domain="模拟", project_id=local,
                                              business_type="learning", login_interval=0))

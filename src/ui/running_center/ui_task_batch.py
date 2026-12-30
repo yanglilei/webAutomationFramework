@@ -6,7 +6,7 @@ from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QIn
                              QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
 import json
 import difflib
-from src.frame.services.batch_service import BatchService
+from src.frame.services.batch_service import BATCH_STATUS_LABELS, BatchService
 from src.frame.services.snapshot_service import sync_conflicts
 from src.frame.services.execution_service import task_manager
 from src.frame.common import constants
@@ -30,7 +30,7 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
         self.task_batch_dao = db.task_batch_dao
         self.project_dao = db.project_dao
         self.task_tmpl_dao = db.task_tmpl_dao
-        self.execute_status_mapping = {0: "待运行", 1: "已提交/运行中", 2: "已结束", 3: "已取消"}
+        self.execute_status_mapping = BATCH_STATUS_LABELS.copy()
         self.user_mode_mapping = {0: "无用户", 1: "表格", 2: "文本"}
         self.run_mode_mapping = {1: "全自动", 2: "半自动"}
         self.project_options = []

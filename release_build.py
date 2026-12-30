@@ -258,7 +258,7 @@ def build(version="2.1.0",activate=False,python=None,app_name="小怪兽",run_br
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--version",default="2.1.4")
+    parser.add_argument("--version",default="2.1.7")
     parser.add_argument("--python",default=sys.executable)
     parser.add_argument("--activate",action="store_true")
     parser.add_argument("--skip-browser",action="store_true")

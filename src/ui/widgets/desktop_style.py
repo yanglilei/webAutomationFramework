@@ -73,7 +73,7 @@ CONTROLS = f"""
     QLabel[tone="success"] {{ color: {SUCCESS}; }}
     QLabel[tone="warning"] {{ color: {WARNING}; }}
     QLabel[tone="error"] {{ color: {ERROR}; }}
-    QFrame[card="true"], QFrame#quickTemplatePopup {{
+    QFrame[card="true"], QFrame#searchableComboPopup {{
         background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px;
     }}
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
@@ -104,7 +104,7 @@ CONTROLS = f"""
     QPushButton:focus {{ border-color: {ACCENT}; background: {SELECTED}; }}
     QPushButton[role="primary"]:focus {{ border-color: #102d53; background: {ACCENT_FOCUS}; }}
     QPushButton:disabled {{ color: #627286; background: #edf1f6; border-color: {BORDER}; }}
-    QTableWidget {{
+    QTableWidget, QTableView#componentActions {{
         background: {SURFACE}; color: {TEXT}; border: 1px solid {BORDER};
         gridline-color: {BORDER}; alternate-background-color: #f6f8fb;
         selection-background-color: {SELECTED}; selection-color: {TEXT};

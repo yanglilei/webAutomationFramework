@@ -8,14 +8,15 @@ from pathlib import Path
 from PyQt5.QtCore import Qt, QSignalBlocker
 from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
-    QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem,
+    QPlainTextEdit, QPushButton, QStyle, QTableView, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget)
 
 from src.frame.base.ui.management_table import (
-    ManagementTable, TablePagination, add_filter_buttons, next_table_sort, page_count, show_table_sort,
+    MANAGEMENT_TABLE_STYLE, ManagementTable, TablePagination, add_filter_buttons, next_table_sort, page_count, show_table_sort,
 )
 from src.frame.services import component_library as library, template_package as wire
-from src.ui.widgets.desktop_style import CONTROLS, use_theme
+from src.frame.services.batch_service import BATCH_STATUS_LABELS
+from src.ui.widgets.desktop_style import ACCENT, CONTROLS, SELECTED, desktop_theme, use_theme
 
 
 COMPONENT_TYPES = {
@@ -229,22 +230,17 @@ class ComponentInfoDialog(QDialog):
 
 
 class DeleteComponentsDialog(QDialog):
-    def __init__(self, parent, versions, visible_version_ids):
+    def __init__(self, parent, versions):
         super().__init__(parent)
-        self.setWindowTitle("删除所选组件")
-        self.resize(570, 330)
+        self.setWindowTitle("移入回收站")
+        self.resize(580, 330)
         components = {}
         for row in versions:
-            name = f"{row['name']}（{row['code']}）"
-            lines = components.setdefault(row["component_id"], [name])
-            if row["version_id"] is not None:
-                note = "（当前列表未显示）" if row["version_id"] not in visible_version_ids else ""
-                lines.append(f"    {row['version']}{note}")
-        version_count = sum(row["version_id"] is not None for row in versions)
-
+            name = f"{row['component_name']}（{row['code']}）"
+            components.setdefault(name, [name]).append(f"    V{row['version']}")
         layout = QVBoxLayout(self)
-        summary = QLabel(f"将删除 {len(components)} 个组件及其全部 {version_count} 个登记版本。"
-                         "磁盘上的开发源码和版本存档会保留。")
+        summary = QLabel(f"将 {len(components)} 个组件的 {len(versions)} 个所选版本移入回收站，"
+                         "版本号可立即重新使用。")
         summary.setWordWrap(True)
         layout.addWidget(summary)
         self.impact = QPlainTextEdit("\n\n".join("\n".join(lines) for lines in components.values()))
@@ -254,7 +250,7 @@ class DeleteComponentsDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         cancel = buttons.button(QDialogButtonBox.Cancel)
         cancel.setText("取消")
-        remove = buttons.addButton("删除组件", QDialogButtonBox.AcceptRole)
+        remove = buttons.addButton("移入回收站", QDialogButtonBox.AcceptRole)
         remove.setProperty("role", "danger")
         remove.setAutoDefault(False)
         buttons.accepted.connect(self.accept)
@@ -263,6 +259,148 @@ class DeleteComponentsDialog(QDialog):
         cancel.setDefault(True)
         cancel.setFocus()
         use_theme(self, CONTROLS)
+
+
+class BatchReferencesDialog(QDialog):
+    def __init__(self, parent, version, batches):
+        super().__init__(parent)
+        self.batches = batches
+        self.setWindowTitle(f"批次引用 · {version['component_name']}（{version['code']}）V{version['version']}")
+        self.resize(890, 480)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("以下批次的配置快照使用了该组件版本。同一批次仅列出一次。"))
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["ID", "批次号", "状态", "项目名称", "任务模板名"])
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.setColumnWidth(0, 68)
+        self.table.setColumnWidth(1, 254)
+        self.table.setColumnWidth(2, 126)
+        self.table.setColumnWidth(3, 175)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.table)
+        self.pager = TablePagination("个批次")
+        self.pager.page_requested.connect(self.show_page)
+        self.pager.size_requested.connect(lambda _: self.show_page(1))
+        layout.addLayout(self.pager)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.button(QDialogButtonBox.Close).setText("关闭")
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        use_theme(self, CONTROLS)
+        self.show_page(1)
+
+    def show_page(self, page):
+        size = self.pager.page_size.currentData()
+        start = (page - 1) * size
+        rows = self.batches[start:start + size]
+        self.table.setRowCount(len(rows))
+        for index, batch in enumerate(rows):
+            status = BATCH_STATUS_LABELS.get(batch["execute_status"], "未知")
+            values = (str(batch["id"]), batch["batch_no"], status, batch["project_name"], batch["task_tmpl_name"])
+            for column, text in enumerate(values):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                self.table.setItem(index, column, item)
+        self.table.scrollToTop()
+        self.pager.update_page(page, size, len(self.batches))
+
+
+class RecycleBinDialog(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("组件版本回收站")
+        self.resize(940, 520)
+        layout = QVBoxLayout(self)
+        filters = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("名称 / 编号 / 版本号")
+        filters.addWidget(self.search)
+        add_filter_buttons(filters, (self.search,), self.refresh, self.reset)
+        layout.addLayout(filters)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["组件名称", "组件编号", "版本 / 记录号", "删除时间", "操作"])
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        for column, width in ((1, 165), (2, 138), (3, 165), (4, 232)):
+            self.table.setColumnWidth(column, width)
+        layout.addWidget(self.table)
+        self.pager = TablePagination("个版本")
+        self.pager.page_requested.connect(self.show_page)
+        self.pager.size_requested.connect(lambda _: self.show_page(1))
+        layout.addLayout(self.pager)
+        use_theme(self, CONTROLS)
+        self.refresh()
+
+    def reset(self):
+        self.search.clear()
+        self.refresh()
+
+    def refresh(self, page=1):
+        try:
+            term = self.search.text().strip()
+            if re.fullmatch(r"[Vv][0-9.]+", term):
+                term = term[1:]
+            self.rows = library.versions(term, deleted=True)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            self.pager.set_status(f"查询失败：{exc}", self.refresh)
+            return
+        self.show_page(page)
+
+    def show_page(self, page):
+        size = self.pager.page_size.currentData()
+        self.page = min(max(1, page), page_count(len(self.rows), size))
+        start = (self.page - 1) * size
+        rows = self.rows[start:start + size]
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            version = f"V{row['version']}  #{row['id']}"
+            for col, text in enumerate((row["component_name"], row["code"], version, row["deleted_at"][:19])):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                self.table.setItem(index, col, item)
+            cell = QWidget()
+            actions = QHBoxLayout(cell)
+            actions.setContentsMargins(1, 1, 1, 1)
+            self.table.setCellWidget(index, 4, cell)
+            action(actions, "详情", lambda r=row: self.parent().run(lambda: self.parent().detail(r)))
+            restore = action(actions, "恢复", lambda r=row: self.run(self.restore, r))
+            restore.setDisabled(bool(row["purge_pending"]))
+            label = "重试清理" if row["purge_pending"] else "彻底删除"
+            action(actions, label, lambda r=row: self.run(self.purge, r)).setProperty("role", "danger")
+        self.pager.update_page(self.page, size, len(self.rows))
+        self.pager.set_status("" if rows else "暂无已删除的组件版本")
+
+    def run(self, callback, row):
+        try:
+            callback(row)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, "组件版本回收站", str(exc))
+        self.refresh(self.page)
+
+    def restore(self, row):
+        version = row["version"]
+        while True:
+            try:
+                library.restore_version(row, version)
+                return
+            except library.VersionConflict as exc:
+                version, ok = QInputDialog.getText(self, "修改版本号后恢复", str(exc), text=version)
+                if not ok:
+                    return
+
+    def purge(self, row):
+        prompt = (f"彻底删除 {row['component_name']}（{row['code']}）V{row['version']}？\n"
+                  f"记录号：#{row['id']}　删除时间：{row['deleted_at'][:19]}\n将清除该记录和专属存档，保留开发源码。此操作无法撤销。")
+        if QMessageBox.warning(self, "彻底删除", prompt, QMessageBox.Yes | QMessageBox.Cancel,
+                               QMessageBox.Cancel) == QMessageBox.Yes:
+            library.purge_version(row)
 
 
 def version_order(row):
@@ -274,15 +412,105 @@ def component_kind_label(row):
     return COMPONENT_TYPES.get(row["definition"]["kind"], "未知类型")
 
 
+class ComponentTable(ManagementTable):
+    NAME_WIDTH_KEY = "components/nameColumnWidth"
+    _auto_width = False
+    _fitting = False
+
+    def fixed_action_layout(self):
+        # 两个视图共用同一个模型，主表只滚动数据列，右侧显示最后一列。
+        last = self.columnCount() - 1
+        self.hideColumn(last)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        view = self.actions = QTableView()
+        view.setObjectName("componentActions")
+        view.setModel(self.model())
+        view.setFocusPolicy(Qt.NoFocus)
+        view.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        view.setSelectionMode(QAbstractItemView.NoSelection)
+        view.setAlternatingRowColors(True)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        view.verticalHeader().hide()
+        view.verticalHeader().setDefaultSectionSize(self.verticalHeader().defaultSectionSize())
+        for column in range(last):
+            view.hideColumn(column)
+        view.horizontalHeader().setSectionResizeMode(last, QHeaderView.Stretch)
+        view.setFixedWidth(max(164, self.fontMetrics().horizontalAdvance("登记新版更多") + 76))
+        use_theme(view, MANAGEMENT_TABLE_STYLE)
+        self.verticalScrollBar().valueChanged.connect(view.verticalScrollBar().setValue)
+        view.verticalScrollBar().valueChanged.connect(self.verticalScrollBar().setValue)
+
+        layout = QHBoxLayout()
+        layout.setSpacing(0)
+        layout.addWidget(self, 1)
+        self.action_layout = QVBoxLayout()
+        self.action_layout.addWidget(view)
+        layout.addLayout(self.action_layout)
+        return layout
+
+    def setup_name_width(self):
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(1, QHeaderView.Interactive)
+        self.horizontalHeaderItem(1).setToolTip("拖动右侧分隔线调整列宽，双击分隔线恢复自动宽度")
+        width = desktop_theme().settings.value(self.NAME_WIDTH_KEY, 0, type=int)
+        if header.minimumSectionSize() <= width <= header.maximumSectionSize():
+            self.setColumnWidth(1, width)
+        else:
+            self._auto_width = True
+            self._fit_name()
+        header.sectionResized.connect(self._column_resized)
+        header.sectionHandleDoubleClicked.connect(self._reset_name_width)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_name()
+        if hasattr(self, "action_layout"):
+            # 给左表的水平滚动条留空，确保滚到末尾时两侧仍逐行对齐。
+            gap = self.contentsRect().bottom() - self.viewport().geometry().bottom()
+            self.actions.horizontalHeader().setFixedHeight(self.horizontalHeader().height())
+            if self.action_layout.contentsMargins().bottom() != gap:
+                self.action_layout.setContentsMargins(0, 0, 0, gap)
+                self.action_layout.activate()
+
+    def _fit_name(self):
+        if not self._auto_width or self._fitting:
+            return
+        header = self.horizontalHeader()
+        available = self.viewport().width() - (header.length() - header.sectionSize(1))
+        self._fitting = True
+        try:
+            self.setColumnWidth(1, max(header.sectionSizeHint(1), available))
+        finally:
+            self._fitting = False
+
+    def _column_resized(self, column, old_width, width):
+        if column != 1:
+            self._fit_name()
+        elif not self._fitting and width > 0:
+            self._auto_width = False
+            desktop_theme().settings.setValue(self.NAME_WIDTH_KEY, width)
+
+    def _reset_name_width(self, column):
+        if column == 1:
+            desktop_theme().settings.remove(self.NAME_WIDTH_KEY)
+            self._auto_width = True
+            self._fit_name()
+
+
 class ComponentPage(QWidget):
-    ACTION_COLUMN = 8
+    ACTION_COLUMN = 9
 
     def __init__(self):
         super().__init__()
         self.versions_by_id = {}
         self.applied_filters = ("", None)
         self.version_sort = None
-        self.ordered_versions = []
+        self.groups = {}
+        self.expanded = set()
+        self.visible_rows = []
+        self.selectable_ids = set()
         self.source_states = {}
         self.page_number = 1
         layout = QVBoxLayout(self)
@@ -290,7 +518,7 @@ class ComponentPage(QWidget):
         self.kind = combo({None: "全部", **COMPONENT_TYPES}, None)
         self.kind.setMinimumWidth(126)
         self.query = QLineEdit()
-        self.query.setPlaceholderText("名称 / 编号")
+        self.query.setPlaceholderText("名称 / 编号 / 版本号")
         filters.addWidget(QLabel("组件类型"))
         filters.addWidget(self.kind)
         filters.addWidget(QLabel("搜索"))
@@ -308,13 +536,14 @@ class ComponentPage(QWidget):
         more.setMenu(menu)
         toolbar.addWidget(more)
         toolbar.addStretch()
+        self.recycle_button = action(toolbar, "回收站", lambda: self.run(self.open_recycle_bin))
         layout.addLayout(toolbar)
 
         self.table = self.create_table()
         self.checked_version_ids = self.table.checked_keys
         self.select_all = self.table.select_page
         self.table.checks_changed.connect(self.update_actions)
-        layout.addWidget(self.table, 1)
+        layout.addLayout(self.table.fixed_action_layout(), 1)
 
         tools = QHBoxLayout()
         self.selection_label = QLabel()
@@ -322,11 +551,11 @@ class ComponentPage(QWidget):
         self.selection_label.setWordWrap(True)
         tools.addWidget(self.selection_label, 1)
         self.clear_checks = action(tools, "清空选择", lambda: self.table.set_checks(set()))
-        self.select_results = action(tools, "全选查询结果", lambda: self.table.set_checks(self.versions_by_id))
-        self.delete_checked_button = action(tools, "删除所选组件…", lambda: self.run(self.delete_checked))
+        self.select_results = action(tools, "全选查询结果", lambda: self.table.set_checks(self.selectable_ids))
+        self.delete_checked_button = action(tools, "移入回收站…", lambda: self.run(self.delete_checked))
         self.delete_checked_button.setProperty("role", "danger")
         layout.addLayout(tools)
-        self.pager = TablePagination("个版本")
+        self.pager = TablePagination("个组件")
         self.page_size = self.pager.page_size
         self.page_input = self.pager.page_input
         self.version_total = self.pager.total
@@ -340,14 +569,17 @@ class ComponentPage(QWidget):
         self.refresh()
 
     def create_table(self):
-        table = ManagementTable()
-        table.set_columns(["", "组件名称", "组件编号", "版本", "类型", "源码状态", "节点数", "模板数", "操作"])
+        table = ComponentTable()
+        table.set_columns(["", "组件名称 / 变更说明", "组件编号", "版本", "类型", "源码状态", "节点", "模板", "批次引用", "操作"])
+        table.horizontalHeaderItem(8).setToolTip("使用该版本的批次数，同一批次只计一次。点击非零数字查看明细。")
         header = table.horizontalHeader()
         header.sectionClicked.connect(self.sort_versions)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        for column, width in ((2, 104), (3, 70), (4, 75), (5, 86), (6, 52), (7, 52)):
+        for column, width in ((2, 145), (3, 85), (4, 85), (5, 93), (6, 52), (7, 52), (8, 96)):
             table.setColumnWidth(column, width)
-
+        table.setup_name_width()
+        table.select_page.setAccessibleName("全选本页已展开的可删除版本")
+        table.select_page.setToolTip("勾选或取消勾选本页已展开的可删除版本")
+        table.cellClicked.connect(self.toggle_group)
         table.setContextMenuPolicy(Qt.CustomContextMenu)
         table.customContextMenuRequested.connect(self.show_context_menu)
         table.cellDoubleClicked.connect(self.open_row_detail)
@@ -368,42 +600,96 @@ class ComponentPage(QWidget):
         self.apply_filters()
 
     def refresh(self, *, filters=None, page=None):
+        searching = filters is not None
         filters = self.applied_filters if filters is None else filters
         page = self.page_number if page is None else page
         cache = {}
         try:
-            versions = {row["id"]: row for row in library.versions(filters[0], kind=filters[1])}
+            query, kind = filters
+            groups = {}
+            version_query = re.fullmatch(r"[Vv]?(\d+(?:\.\d*){0,2})", query)
+            term = version_query.group(1) if version_query else query
+            matches = set()
+            for row in library.versions(term, kind=kind, include_snapshots=True):
+                key = row["component_id"]
+                groups.setdefault(key, []).append(row)
+                if version_query and term in row["version"]:
+                    matches.add(key)
+            for children in groups.values():
+                children.sort(key=version_order, reverse=True)
+            versions = {r["id"]: r for group in groups.values() for r in group}
             root = library.root()
-            ordered = self.order_versions(versions, self.version_sort, cache, root)
+            ordered = self.order_versions(groups, self.version_sort, cache, root)
         except (OSError, ValueError, RecursionError, sqlite3.Error) as exc:
             self.pager.set_status(f"查询失败：{exc}", lambda: self.refresh(filters=filters, page=page))
             return
 
         if filters != self.applied_filters:
             self.checked_version_ids.clear()
+            self.expanded.clear()
+        if searching:
+            self.expanded.update(matches)
+        self.expanded.intersection_update(groups)
         self.applied_filters = filters
         self.versions_by_id = versions
-        self.checked_version_ids.intersection_update(versions)
-        self.ordered_versions = ordered
+        self.selectable_ids = {pk for pk, r in versions.items() if not r["nodes"] and not r["batches"]}
+        self.checked_version_ids.intersection_update(self.selectable_ids)
+        self.groups = groups
+        self.ordered_groups = ordered
         self.source_states = cache
         self.show_page(page, root=root)
 
-    def show_page(self, page, *, root=None):
+    def show_page(self, page, *, root=None, keep_position=False):
         size = self.page_size.currentData()
-        total = len(self.ordered_versions)
+        total = len(self.groups)
         self.page_number = min(max(1, page), page_count(total, size))
         start = (self.page_number - 1) * size
-        rows = self.ordered_versions[start:start + size]
+        scroll = self.table.verticalScrollBar().value()
+        self.visible_rows = []
+        for group in self.ordered_groups[start:start + size]:
+            self.visible_rows.append((group[0], True))
+            if group[0]["component_id"] in self.expanded:
+                self.visible_rows.extend((r, False) for r in group)
         root = library.root() if root is None else root
         with QSignalBlocker(self.table):
+            self.table.clearSpans()
             self.table.setRowCount(0)
-            self.table.setRowCount(len(rows))
-            for index, row in enumerate(rows):
-                self.render_version_row(index, row, root)
-        self.table.scrollToTop()
+            self.table.setRowCount(len(self.visible_rows))
+            for index, (row, is_group) in enumerate(self.visible_rows):
+                if is_group:
+                    self.render_group(index, row)
+                else:
+                    self.render_version_row(index, row, root)
+        self.table.verticalScrollBar().setValue(scroll if keep_position else 0)
         self.pager.update_page(self.page_number, size, total)
         self.pager.set_status("" if total else "暂无符合条件的记录")
         self.update_actions()
+
+    def toggle_group(self, index, column):
+        if column != 1 or not self.visible_rows[index][1]:
+            return
+        key = self.version_at(index)["component_id"]
+        self.expanded.symmetric_difference_update({key})
+        self.show_page(self.page_number, keep_position=True)
+        self.table.setCurrentCell(index, 1)
+
+    def render_group(self, index, row):
+        key = row["component_id"]
+        icon = QStyle.SP_ArrowDown if key in self.expanded else QStyle.SP_ArrowRight
+        self.table.setSpan(index, 4, 1, 5)
+        count_label = "匹配" if any(self.applied_filters) else "共"
+        for col, text in enumerate((row["component_name"], row["code"], "V" + row["version"],
+                                    f"{count_label} {len(self.groups[key])} 个版本"), 1):
+            item = QTableWidgetItem(text)
+            item.setToolTip(text)
+            if col == 1:
+                item.setIcon(self.style().standardIcon(icon))
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+                item.setToolTip(text + "\n" + row["component_description"])
+            self.table.setItem(index, col, item)
+        self.render_actions(index, row, is_group=True)
 
     def source_state(self, row, root, cache):
         version_id = row["id"]
@@ -411,7 +697,7 @@ class ComponentPage(QWidget):
             state = "组件包导入"
             if row["development_path"]:
                 try:
-                    data = library.inspect_file(root / row["development_path"])
+                    data = library.inspect_file(root / row["development_path"], local_rules=row["definition"].get("local_rules", ()))
                     state = "一致" if wire.sha(data) == row["digest"] else "已变更"
                 except (OSError, ValueError):
                     state = "请检查文件"
@@ -419,11 +705,27 @@ class ComponentPage(QWidget):
         return cache[version_id]
 
     def render_version_row(self, index, row, root):
-        self.table.add_row_check(index, row["id"])
+        selectable = row["id"] in self.selectable_ids
+        if selectable:
+            self.table.add_row_check(index, row["id"])
         state = self.source_state(row, root, self.source_states)
-        values = (row["component_name"], row["code"], row["version"], component_kind_label(row), state,
-                  row["nodes"], row["templates"])
+        values = ("      " + (row["definition"]["change"].splitlines() or ["—"])[0], "", "V" + row["version"],
+                  component_kind_label(row), state, row["nodes"], row["templates"], row["batches"])
         for column, value in enumerate(values, 1):
+            if column == 8 and value:
+                link = QPushButton(str(value))
+                link.setAutoDefault(False)
+                link.setCursor(Qt.PointingHandCursor)
+                link.setAccessibleName(f"查看 {row['code']} V{row['version']} 的 {value} 个引用批次")
+                link.setToolTip("查看引用该版本的批次")
+                use_theme(link, f"""
+                    QPushButton {{ color: {ACCENT}; background: transparent; border: none;
+                                   text-decoration: underline; padding: 0; }}
+                    QPushButton:hover, QPushButton:focus {{ background: {SELECTED}; }}
+                """)
+                link.clicked.connect(lambda: self.run(lambda: self.show_batches(row)))
+                self.table.setCellWidget(index, column, link)
+                continue
             item = QTableWidgetItem()
             item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             item.setData(Qt.DisplayRole, value)
@@ -432,16 +734,20 @@ class ComponentPage(QWidget):
             else:
                 item.setToolTip(value)
             self.table.setItem(index, column, item)
-        name, description = row["component_name"], row["component_description"]
-        self.table.item(index, 1).setToolTip(f"{name}\n{description}" if description else name)
+        self.table.setSpan(index, 1, 1, 2)
+        self.table.item(index, 1).setToolTip(row["definition"]["change"] or "暂无变更说明")
         if state == "已变更":
-            self.table.item(index, 5).setToolTip("开发源码已变更，可在行菜单中登记新版")
+            self.table.item(index, 5).setToolTip("开发源码已变更，可在组件主行登记新版")
+        self.render_actions(index, row, is_group=False)
 
-        actions = self.table.add_row_actions(index)
-        label = f"{row['code']} · {row['version']}"
-        detail = action(actions, "详情", lambda: self.run(lambda: self.detail(row)))
-        detail.setAccessibleName(f"查看 {label} 的详情")
-        more = action(actions, "更多", lambda: self.show_version_menu(row, more.mapToGlobal(more.rect().bottomLeft())))
+    def render_actions(self, index, row, *, is_group):
+        actions = self.table.add_row_actions(index, view=self.table.actions)
+        label = row["code"] if is_group else f"{row['code']} · {row['version']}"
+        title, callback = ("登记新版", self.register) if is_group else ("详情", self.detail)
+        primary = action(actions, title, lambda: self.run(lambda: callback(row)))
+        primary.setAccessibleName(f"{label} · {title}")
+        more = action(actions, "更多", lambda: self.show_row_menu(
+            row, more.mapToGlobal(more.rect().bottomLeft()), is_group=is_group))
         more.setAccessibleName(f"{label} 的更多操作")
 
     def sort_versions(self, column):
@@ -450,31 +756,30 @@ class ComponentPage(QWidget):
             return
         order = next_table_sort(self.version_sort, column)
         root = library.root()
-        self.ordered_versions = self.order_versions(self.versions_by_id, order, self.source_states, root)
+        self.ordered_groups = self.order_versions(self.groups, order, self.source_states, root)
         self.version_sort = order
         self.show_page(1, root=root)
         show_table_sort(self.table, *self.version_sort)
 
-    def order_versions(self, versions, order, cache, root):
+    def order_versions(self, groups, order, cache, root):
         if order is None:
-            return list(versions.values())
+            return list(groups.values())
         column, descending = order
         keys = {
             1: itemgetter("component_name"), 2: itemgetter("code"), 3: version_order,
             4: component_kind_label, 5: lambda row: self.source_state(row, root, cache),
-            6: itemgetter("nodes"), 7: itemgetter("templates"),
+            6: itemgetter("nodes"), 7: itemgetter("templates"), 8: itemgetter("batches"),
         }
         key = keys[column]
-        rows = sorted(versions.values(), key=itemgetter("id"), reverse=True)
-        return sorted(rows, key=key, reverse=descending)
+        return sorted(groups.values(), key=lambda group: key(group[0]), reverse=descending)
 
     def update_actions(self):
         selected = len(self.checked_version_ids)
-        total = len(self.versions_by_id)
+        total = len(self.selectable_ids)
         self.table.update_page_check()
         self.clear_checks.setEnabled(bool(selected))
         self.select_results.setEnabled(selected < total)
-        self.select_results.setText(f"全选查询结果（{total} 个版本）")
+        self.select_results.setText(f"全选查询结果（{total} 个可删除版本）")
         self.delete_checked_button.setEnabled(bool(selected))
         self.selection_label.setText(f"已选 {selected} 个版本，涉及 {len(self.checked_component_ids())} 个组件")
 
@@ -482,25 +787,35 @@ class ComponentPage(QWidget):
         return {self.versions_by_id[version_id]["component_id"] for version_id in self.checked_version_ids}
 
     def version_at(self, index):
-        return self.versions_by_id[self.table.key_at(index)]
+        return self.visible_rows[index][0]
 
     def open_row_detail(self, index, column):
-        if 0 < column < self.ACTION_COLUMN:
+        if 0 < column < self.ACTION_COLUMN and not self.visible_rows[index][1]:
             self.run(lambda: self.detail(self.version_at(index)))
 
     def show_context_menu(self, pos):
         index = self.table.indexAt(pos)
         if index.isValid():
-            self.show_version_menu(self.version_at(index.row()), self.table.viewport().mapToGlobal(pos))
+            row, is_group = self.visible_rows[index.row()]
+            self.show_row_menu(row, self.table.viewport().mapToGlobal(pos), is_group=is_group, context=True)
 
-    def show_version_menu(self, row, pos):
+    def show_row_menu(self, row, pos, *, is_group, context=False):
         menu = QMenu()
-        actions = {menu.addAction(title): callback for title, callback in (
-            ("编辑组件信息", self.edit_info), ("登记新版", self.register),
-            ("导出组件包", self.export_zip), ("升级引用", self.upgrade),
-        )}
-        if row["definition"].get("local_rules"):
-            next(action for action, callback in actions.items() if callback == self.export_zip).setEnabled(False)
+        actions = {}
+        if is_group or context:
+            actions[menu.addAction("编辑组件信息")] = self.edit_info
+        if context:
+            actions[menu.addAction("登记新版")] = self.register
+        if not is_group:
+            export = menu.addAction("导出组件包")
+            export.setEnabled(not row["definition"].get("local_rules"))
+            actions[export] = self.export_zip
+            actions[menu.addAction("升级引用")] = self.upgrade
+            menu.addSeparator()
+            if row["id"] in self.selectable_ids:
+                actions[menu.addAction("移入回收站")] = lambda version: self.confirm_trash([version])
+            else:
+                actions[menu.addAction("不可删除原因")] = self.show_references
         chosen = menu.exec_(pos)
         if chosen in actions:
             self.run(lambda: actions[chosen](row))
@@ -509,16 +824,34 @@ class ComponentPage(QWidget):
         if ComponentInfoDialog(self, row).exec_():
             self.refresh()
 
-    def delete_checked(self):
-        component_ids = self.checked_component_ids()
-        if not component_ids:
-            return
-        versions = library.preview_component_deletion(component_ids)
-        dialog = DeleteComponentsDialog(self, versions, self.versions_by_id.keys())
-        if dialog.exec_():
-            version_ids = {row["version_id"] for row in versions if row["version_id"] is not None}
-            library.delete_components(component_ids, expected_version_ids=version_ids)
+    def show_references(self, row):
+        refs = library.version_references(row["id"])
+        QMessageBox.information(self, "不可删除原因", "\n".join(refs) or "引用已变化，请刷新列表")
+
+    def show_batches(self, row):
+        batches = library.batch_references(row["id"])
+        if len(batches) != row["batches"]:
             self.refresh()
+        if not batches:
+            QMessageBox.information(self, "批次引用", "引用已变化，当前没有批次使用该版本。")
+            return
+        dialog = BatchReferencesDialog(self, row, batches)
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def delete_checked(self):
+        self.confirm_trash([row for pk, row in self.versions_by_id.items() if pk in self.checked_version_ids])
+
+    def confirm_trash(self, rows):
+        if rows and DeleteComponentsDialog(self, rows).exec_():
+            try:
+                library.trash_versions(rows)
+            finally:
+                self.refresh()
+
+    def open_recycle_bin(self):
+        RecycleBinDialog(self).exec_()
+        self.refresh()
 
     def edit(self, info, path=None):
         if VersionDialog(self,info,path).exec_():
