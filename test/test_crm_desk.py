@@ -63,7 +63,9 @@ def test_navigation_and_exit_protection(tmp_path, monkeypatch, bound):
         window.setAttribute(Qt.WA_DontShowOnScreen)
         page = window.crm_connection_page
         try:
-            assert (window.stacked_widget.currentWidget() is page) == bound
+            assert window.stacked_widget.currentWidget() is window.dashboard
+            window.nav_widget.buttons["crm"].click()
+            assert window.stacked_widget.currentWidget() is page
             assert page.tabs.currentIndex() == (0 if bound else 1)
             worker = ConnectionWorker(page.profile, page.manager, "test")
             page.worker = worker
@@ -90,13 +92,23 @@ def test_navigation_and_exit_protection(tmp_path, monkeypatch, bound):
                     app.processEvents()
                     path = Path(os.environ["CRM_UI_SCREENSHOTS"]) / "execution-desktop.png"
                     assert window.grab().save(str(path))
-                page.pause_button.click()
+                window.nav_widget.buttons["home"].click()
+                window.dashboard.refresh_status()
+                assert window.dashboard.available.text().endswith("2 / 5")
+                assert window.dashboard.remote_rows[0].title.text() == "成绩查询"
+                assert window.dashboard.intake.isEnabled()
+                window.dashboard.intake.click()
                 assert worker.paused_intake.is_set() and not worker.shutdown.is_set()
+                assert not window.dashboard.intake.isEnabled()
                 page.sync_intake("测试电脑", True, True)
                 assert page.pause_button.text() == "恢复接单"
                 page.sync_intake("测试电脑", True, False)
                 assert not page.pause_button.isEnabled()
-                window.nav_list.setCurrentRow(1)
+                window.dashboard.refresh_status()
+                assert not window.dashboard.intake.isEnabled()
+                window.dashboard.remote_rows[0].click()
+                assert page.tabs.currentWidget() is page.overview_page
+                window.nav_widget.buttons["local"].click()
                 assert window.stacked_widget.currentWidget() is window.running_center_page
                 center = window.running_center_page.running_center_widget
                 assert center.tab_widget.tabText(1) == "执行反馈"
@@ -108,7 +120,7 @@ def test_navigation_and_exit_protection(tmp_path, monkeypatch, bound):
                     assert center.tab_widget.currentWidget() is center.feedback_page
                     assert center.feedback_page.batch.currentData() == "B1"
                 assert not worker.shutdown.is_set()
-                window.nav_list.setCurrentRow(3)
+                window.nav_widget.buttons["crm"].click()
                 with patch.object(QMessageBox, "exec_", return_value=0):
                     assert not window.close()
                 assert not worker.shutdown.is_set()

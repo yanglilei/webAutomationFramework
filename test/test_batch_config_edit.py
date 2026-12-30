@@ -68,8 +68,8 @@ def test_main_window_loads_config_tabs_and_running_center_on_demand(batch_model,
                 assert not execute.semi_automation_task_page.btn_startup.isEnabled()
                 assert not execute.scheduled_task_page.btn_start.isEnabled()
                 assert show_batch.call_args.args[0] == batch_id
-            window.nav_list.setCurrentRow(0)
-            window.nav_list.setCurrentRow(1)
+            window.nav_widget.buttons["home"].click()
+            window.nav_widget.buttons["local"].click()
             assert window.stacked_widget.currentWidget() is running
         finally:
             window.close()
@@ -226,7 +226,7 @@ def test_open_batch_locates_unique_id_and_returns_to_previous_filters(batch_mode
 
     from PyQt5.QtCore import Qt
     from PyQt5.QtTest import QTest
-    from PyQt5.QtWidgets import QApplication, QListWidget, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
+    from PyQt5.QtWidgets import QApplication, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
 
     from src.ui.running_center.ui_task_batch import UITaskBatch
     from src.ui.ui_main_window import MainWindow
@@ -255,14 +255,14 @@ def test_open_batch_locates_unique_id_and_returns_to_previous_filters(batch_mode
     stack = QStackedWidget()
     stack.addWidget(QWidget())
     stack.addWidget(running)
-    nav = QListWidget()
-    nav.addItems(["配置中心", "运行中心"])
-    nav.setCurrentRow(0)
-    nav.currentRowChanged.connect(stack.setCurrentIndex)
     outer = Mock()
     running.running_center_widget = SimpleNamespace(tab_widget=outer, tab_execute_task=SimpleNamespace(
         tab_widget=pages, semi_automation_task_page=batch_page))
-    window = SimpleNamespace(nav_list=nav, stacked_widget=stack, running_center_page=running)
+    def navigate(section, view):
+        assert (section, view) == ("local", "batches")
+        stack.setCurrentWidget(running)
+
+    window = SimpleNamespace(navigate=navigate, running_center_page=running)
 
     def complete_request(work, *args, finished_callback):
         finished_callback(True, "", work(*args))
@@ -277,7 +277,6 @@ def test_open_batch_locates_unique_id_and_returns_to_previous_filters(batch_mode
             assert set(table.get_selected_ids()) == {target_id, other_id}
 
             MainWindow.open_task_batch(window, target_id)
-            outer.setCurrentWidget.assert_called_with(running.running_center_widget.tab_execute_task)
             app.processEvents()
             assert stack.currentWidget() is running
             assert pages.currentWidget() is batch_page

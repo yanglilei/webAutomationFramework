@@ -81,6 +81,15 @@ CREATE INDEX IF NOT EXISTS idx_tb_task_batch_status ON tb_task_batch(execute_sta
                                   run_mode=row.get("run_mode"), batch_no=row.get("batch_no")))
             return ids
 
+    def recent_summaries(self):
+        """首页只读最近五批，避免载入用户信息、参数和快照。"""
+        with self.get_db_connection() as conn:
+            rows = conn.execute("""
+                SELECT id, batch_no, task_tmpl_name, execute_status, total_user, success_user, fail_user
+                FROM tb_task_batch ORDER BY id DESC LIMIT 5
+            """)
+            return [dict(row) for row in rows]
+
     def get_by_batch_no(self, batch_no: str) -> Optional[Dict[str, Any]]:
         sql = """SELECT * FROM tb_task_batch WHERE batch_no = ?"""
         with self.get_db_connection() as conn:

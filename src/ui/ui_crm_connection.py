@@ -30,6 +30,7 @@ class CrmConnectionPage(QWidget):
         self.lock = QLockFile(str(directory / "crm_agent.lock"))
         self.lock.setStaleLockTime(0)
         self.worker = None
+        self.remote_summary = []
         self.bound = False
         self.admin_accepts = True
         self.device_name = socket.gethostname()
@@ -69,7 +70,7 @@ class CrmConnectionPage(QWidget):
         layout.addWidget(self.status)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
-        overview, setup = QWidget(), QWidget()
+        self.overview_page, self.setup_page = overview, setup = QWidget(), QWidget()
         self.tabs.addTab(overview, "本机运行")
         self.tabs.addTab(setup, "设备连接")
         self.tabs.setCurrentWidget(setup)
@@ -170,16 +171,22 @@ class CrmConnectionPage(QWidget):
             self.pause_button.setText("CRM 已暂停接单")
         self.refresh_tasks()
 
+    def occupancy(self):
+        """工作台和托管页共用同一名额口径。"""
+        from src.frame.services import resource_pool
+        worker = self.worker
+        remote = list(worker.active.values()) if worker else []
+        local = list(worker.local_active.values()) if worker else []
+        local_slots = resource_pool.snapshot()[0] + sum(r.slots for r in local)
+        return remote, local, local_slots, worker.capacity if worker else resource_pool.capacity
+
     def refresh_tasks(self):
         worker = self.worker
         if not worker:
             return
-        remote = list(worker.active.values())
-        local = list(worker.local_active.values())
-        from src.frame.services.resource_pool import snapshot
-        local_slots = snapshot()[0] + sum(r.slots for r in local)
+        remote, local, local_slots, capacity = self.occupancy()
         used = len(remote) + local_slots
-        self.overview.setText(f"{self.device_name}    ·    占用 {used} / {worker.capacity}    ·    "
+        self.overview.setText(f"{self.device_name}    ·    占用 {used} / {capacity}    ·    "
                               f"CRM 任务 {len(remote)} 项    ·    本地占用 {local_slots} 个名额")
         if not worker.isRunning():
             hint = "连接已断开，请到设备连接检查连接"
@@ -211,6 +218,7 @@ class CrmConnectionPage(QWidget):
                 if minutes >= 30:
                     status += " · 使用完请关闭窗口"
             rows.append((title, f"CRM #{run.assignment['task_id']}", status, "等待回传" if run.finished.is_set() else getattr(run, "node_progress", "准备中")))
+        self.remote_summary = rows[:4]
         for run in local:
             status = "已结束" if run.finished.is_set() else ("暂停中" if run.pause_requested.is_set()
                       else "停止中" if run.stop_requested.is_set() else "执行中")
@@ -312,6 +320,7 @@ class CrmConnectionPage(QWidget):
             credentials.clear()
 
     def disconnected(self):
+        self.remote_summary = []
         self.deliveries.reset()
         self.pause_button.setEnabled(False)
         self.pause_button.setText("暂停接新单")

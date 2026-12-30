@@ -9,11 +9,11 @@ from typing import Optional
 from src.utils.process_utils import ProcessUtils
 
 sys.coinit_flags = 2
-from PyQt5.QtCore import Qt, QSize, pyqtSignal, QSharedMemory, QSystemSemaphore, QTimer, QThread, qInstallMessageHandler
+from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QSharedMemory, QSystemSemaphore, QTimer, QThread, qInstallMessageHandler
 from PyQt5.QtGui import QFont, QIcon
 from PyQt5.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QListWidget, QStackedWidget,
-    QVBoxLayout, QHBoxLayout, QLabel, QListWidgetItem, QStyleFactory, QPushButton, QTextEdit, QMessageBox, QStatusBar,
+    QApplication, QMainWindow, QWidget, QStackedWidget,
+    QVBoxLayout, QHBoxLayout, QLabel, QStyleFactory, QPushButton, QTextEdit, QMessageBox, QStatusBar,
     QTextBrowser, QGroupBox, QMenu, QSystemTrayIcon
 )
 
@@ -25,7 +25,9 @@ from src.frame.dao.db_manager import db
 from src.frame.services.execution_service import has_running_task
 from src.ui.config_center.ui_config_center import ConfigCenterWidget
 from src.ui.ui_crm_connection import CrmConnectionPage
-from src.ui.widgets.desktop_style import MUTED, NAVIGATION, SUCCESS, desktop_theme, navigation_icon, set_tone, use_theme
+from src.ui.ui_dashboard import Dashboard
+from src.ui.widgets.desktop_style import MUTED, NAVIGATION, SUCCESS, set_tone, use_theme
+from src.ui.widgets.workspace import SectionHeader, Sidebar, SUBPAGES
 from src.utils.sys_path_utils import SysPathUtils
 
 
@@ -289,8 +291,8 @@ class MainWindow(QMainWindow):
         self.config_center_page = None  # 配置配置页面
         self.running_center_page: Optional[RunningCenterPage] = None  # 运行中心页面
         self.log_page: Optional[LogPage] = None  # 日志页面
-        self.nav_widget = None  # 右侧堆叠窗口
-        self.stacked_widget = None  # 左侧导航栏
+        self.section = None
+        self.view = None
         self.setWindowTitle(f"{self.app_name}V{self.version}")
         self.setGeometry(100, 100, 1000, 700)  # 初始窗口大小
         # self.setMinimumSize(1200, 680)  # 最小窗口尺寸，避免缩放过小
@@ -309,17 +311,22 @@ class MainWindow(QMainWindow):
         main_layout.setSpacing(0)  # 取消布局间距
         main_layout.setContentsMargins(0, 0, 0, 0)  # 取消内边距
         self.setCentralWidget(central_widget)
+        self.set_style()
         # 2. 创建状态栏
         self.init_status_bar()
         # 3. 右侧堆叠窗口（用于切换页面）
         self.stacked_widget = self.create_stacked_widget()
-        # 4. 左侧导航栏
-        self.nav_widget = self.create_nav_widget()
-        # 5. 添加到主布局（导航栏宽度固定，内容区自适应）
+        self.nav_widget = Sidebar()
+        self.header = SectionHeader(self.is_need_activate)
+        self.nav_widget.requested.connect(self.navigate)
+        self.header.requested.connect(self.navigate)
+        content = QVBoxLayout()
+        content.setSpacing(0)
+        content.addWidget(self.header)
+        content.addWidget(self.stacked_widget, 1)
         main_layout.addWidget(self.nav_widget)
-        main_layout.addWidget(self.stacked_widget, stretch=1)
-        # 5. 美化样式（可选，提升体验）
-        self.set_style()
+        main_layout.addLayout(content, 1)
+        self.navigate("home")
         self.setWindowIcon(QIcon(str(Path(SysPathUtils.get_icon_file_dir(), "xgs.ico"))))
 
         self.tray = None
@@ -445,17 +452,6 @@ class MainWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
 
-        # 1. 状态栏基础样式
-        self.status_bar.setStyleSheet("""
-            QStatusBar {
-                background-color: #f0f0f0;
-                font-size: 12px;
-                border-top: 1px solid #cccccc;
-            }
-            QStatusBar QLabel {
-                padding: 0 5px;  /* 文字左右间距 */
-            }
-        """)
 
         # 2. 左侧容器：激活状态 + 运行指示灯
         left_container = QWidget()
@@ -507,6 +503,8 @@ class MainWindow(QMainWindow):
     def refresh_running_status(self):
         worker = self.crm_connection_page.worker
         self.update_running_indicator(has_running_task() or bool(worker and (worker.active or worker.local_active)))
+        if self.dashboard.isVisible():
+            self.dashboard.refresh_status()
 
     def on_activation_status_changed(self, is_activated, remaining_text):
         """激活状态变化时更新UI"""
@@ -533,50 +531,54 @@ class MainWindow(QMainWindow):
         else:
             self.right_label.setText("剩余时间：--")
 
-    def create_nav_widget(self):
-        """创建左侧导航栏"""
-        nav_widget = QWidget()
-        nav_widget.setObjectName("desktopSidebar")
-        nav_widget.setFixedWidth(142)
-        nav_layout = QVBoxLayout(nav_widget)
-        nav_layout.setContentsMargins(8, 12, 8, 8)
+    def eventFilter(self, watched, event):
+        # 隐藏旧标签栏后，QTabWidget 仍处理 Ctrl+Tab。只在当前导航分组内切换。
+        if (event.type() == QEvent.KeyPress and event.modifiers() & Qt.ControlModifier
+                and event.key() in (Qt.Key_Tab, Qt.Key_Backtab)):
+            views = [key for section, key in self.header.buttons if section == self.section]
+            if self.view in views:
+                reverse = event.key() == Qt.Key_Backtab or event.modifiers() & Qt.ShiftModifier
+                index = (views.index(self.view) + (-1 if reverse else 1)) % len(views)
+                self.navigate(self.section, views[index])
+            return True
+        return super().eventFilter(watched, event)
 
-        # 导航列表
-        self.nav_list = QListWidget()
-        self.nav_list.setObjectName("desktopNavigation")
-        self.nav_list.setAccessibleName("主导航")
-        self.nav_list.setIconSize(QSize(18, 18))
-        self.nav_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.nav_list.setSelectionMode(QListWidget.SingleSelection)
+    def navigate(self, section, view=None):
+        choices = SUBPAGES.get(section)
+        view = view or (choices[0][0] if choices else section)
+        if section == "crm":
+            target = self.crm_connection_page
+            pages = {"device": target.setup_page, "overview": target.overview_page,
+                     "deliveries": target.deliveries}
+            if view in pages:
+                target.tabs.setCurrentWidget(pages[view])
+        elif section == "home":
+            target = self.dashboard
+        elif section == "logs":
+            target = self.log_page
+        elif section == "local" and view in ("batches", "feedback"):
+            self._ensure_running_center()
+            target = self.running_center_page
+            center = target.running_center_widget
+            center.tab_widget.setCurrentWidget(center.feedback_page if view == "feedback"
+                                               else center.tab_execute_task)
+        elif view == "activation" and self.is_need_activate:
+            target = self.activation_page
+        else:
+            target = self.config_center_page
+            target.settings.show_view(view)
 
-        # 导航项（与页面一一对应）
-        nav_items = [
-            ("模板与设置", "settings"),
-            ("本地任务", "batches"),
-            ("运行日志", "logs"),
-            ("CRM 托管", "batches"),
-        ]
-        if self.is_need_activate:
-            nav_items.append(("软件激活", "activation"))
-        for label, icon in nav_items:
-            item = QListWidgetItem(navigation_icon(icon), label)
-            item.setData(Qt.UserRole, icon)
-            self.nav_list.addItem(item)
-        desktop_theme().changed.connect(self._update_navigation_icons)
+        self.section, self.view = section, view
+        self.header.select(section, view)
+        self.nav_widget.buttons[section].setChecked(True)
+        self.stacked_widget.setCurrentWidget(target)
 
-        # 绑定导航点击事件（切换页面）
-        self.nav_list.currentRowChanged.connect(self.switch_page)
-        self.nav_list.setCurrentRow(self.stacked_widget.indexOf(self.crm_connection_page)
-                                    if self.crm_connection_page.bound else 0)
-
-        # 添加到导航布局
-        nav_layout.addWidget(self.nav_list)
-        return nav_widget
-
-    def _update_navigation_icons(self):
-        for row in range(self.nav_list.count()):
-            item = self.nav_list.item(row)
-            item.setIcon(navigation_icon(item.data(Qt.UserRole)))
+    def _running_view_changed(self, index):
+        # 批次表内的「执行反馈」也会切换子页。
+        if self.stacked_widget.currentWidget() is self.running_center_page:
+            center = self.running_center_page.running_center_widget
+            self.view = "feedback" if center.tab_widget.widget(index) is center.feedback_page else "batches"
+            self.header.select("local", self.view)
 
     def refresh_local_templates(self):
         settings = self.config_center_page.settings
@@ -586,17 +588,22 @@ class MainWindow(QMainWindow):
 
     def view_local_copies(self, ids):
         settings = self.config_center_page.settings
-        self.nav_list.setCurrentRow(self.stacked_widget.indexOf(self.config_center_page))
-        settings.tab_widget.setCurrentIndex(1)
+        self.navigate("templates")
         settings.tab_create_task.show_copies(ids)
 
     def create_stacked_widget(self):
         """创建右侧堆叠窗口（存放所有业务页面）"""
         stacked_widget = QStackedWidget()
-        # 注册页面（低耦合核心：新增页面只需在这里添加）
+        self.crm_connection_page = CrmConnectionPage(self.version)
+        self.dashboard = Dashboard(self.crm_connection_page)
+        self.dashboard.requested.connect(self.navigate)
+        self.dashboard.batch_requested.connect(self.open_task_batch)
+        stacked_widget.addWidget(self.dashboard)
+
         self.config_center_page = ConfigCenterPage()
+        self.config_center_page.settings.tab_widget.tabBar().hide()
+        self.config_center_page.settings.tab_widget.installEventFilter(self)
         self.config_center_page.batch_open_requested.connect(self.open_task_batch)
-        self._running_center_placeholder = QWidget()
         self.log_page = LogPage()
 
         self.activation_page = ActivationPage()
@@ -604,9 +611,7 @@ class MainWindow(QMainWindow):
 
         # 添加到堆叠窗口
         stacked_widget.addWidget(self.config_center_page)
-        stacked_widget.addWidget(self._running_center_placeholder)
         stacked_widget.addWidget(self.log_page)
-        self.crm_connection_page = CrmConnectionPage(self.version)
         stacked_widget.addWidget(self.crm_connection_page)
         self.crm_connection_page.deliveries.changed.connect(self.refresh_local_templates)
         self.crm_connection_page.deliveries.view_copies.connect(self.view_local_copies)
@@ -620,20 +625,15 @@ class MainWindow(QMainWindow):
 
         return stacked_widget
 
-    def switch_page(self, index):
-        """切换堆叠窗口的页面"""
-        if self.running_center_page is None and self.stacked_widget.widget(index) is self._running_center_placeholder:
-            self._ensure_running_center()
-        self.stacked_widget.setCurrentIndex(index)
-
     def _ensure_running_center(self):
         if self.running_center_page is None:
             page = RunningCenterPage()
             page.message_signal.connect(self.show_message)
-            index = self.stacked_widget.indexOf(self._running_center_placeholder)
-            self.stacked_widget.removeWidget(self._running_center_placeholder)
-            self._running_center_placeholder.deleteLater()
-            self.stacked_widget.insertWidget(index, page)
+            tabs = page.running_center_widget.tab_widget
+            tabs.tabBar().hide()
+            tabs.installEventFilter(self)
+            tabs.currentChanged.connect(self._running_view_changed)
+            self.stacked_widget.addWidget(page)
             self.running_center_page = page
 
     def open_task_batch(self, batch_id):
@@ -645,15 +645,10 @@ class MainWindow(QMainWindow):
         if not batch:
             QMessageBox.warning(self, "批次不可用", f"批次 ID {batch_id} 已不存在。")
             return
-        if self.running_center_page is None:
-            self._ensure_running_center()
-        center = self.running_center_page.running_center_widget
-        running = center.tab_execute_task
-        # 用户可能正停留在执行反馈页。从模板定位批次时同时切回外层执行页。
-        center.tab_widget.setCurrentWidget(running)
+        self.navigate("local", "batches")
+        running = self.running_center_page.running_center_widget.tab_execute_task
         page = (running.semi_automation_task_page if batch["run_mode"] == 2
                 else running.full_automation_task_page)
-        self.nav_list.setCurrentRow(self.stacked_widget.indexOf(self.running_center_page))
         running.tab_widget.setCurrentWidget(page)
         page.tbl_task_batch.show_batch(batch["id"], batch["batch_no"])
 
@@ -667,12 +662,10 @@ class MainWindow(QMainWindow):
             "darwin": "PingFang SC",
             "linux": "Sans Serif",
         }
-        font = QFont(families.get(sys.platform, "Sans Serif"), 10)
+        font = QFont(families.get(sys.platform, "Sans Serif"))
+        font.setPixelSize(14)
         QApplication.setFont(font)
         use_theme(self, NAVIGATION)
-        width = max(self.nav_list.fontMetrics().horizontalAdvance(self.nav_list.item(i).text())
-                    for i in range(self.nav_list.count()))
-        self.nav_widget.setFixedWidth(max(142, width + 68))
 
 
 def qt_message_handler(msg_type, context, msg):
