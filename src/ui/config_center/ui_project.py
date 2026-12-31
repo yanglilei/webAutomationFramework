@@ -10,6 +10,7 @@ from src.frame.dao.db_manager import db
 
 class ProjectPage(BaseTableWidget):
     management_columns = ("id", "name", "code", "archived", "create_time", "update_time")
+    management_widths = {"name": 174, "code": 94, "archived": 92, "update_time": 164, "template_count": 84}
     # 数据更新成功信号
     data_changed_signal = pyqtSignal(list)
     # 类属性：记录方法调用次数
@@ -21,14 +22,15 @@ class ProjectPage(BaseTableWidget):
 
     def get_headers(self) -> List[TableHeader]:
         return [
-            TableHeader('ID', 'id'),
+            TableHeader('ID', 'id', False),
             TableHeader('项目名称', 'name'),
             TableHeader('项目编号', 'code'),
-            TableHeader('说明', 'description'),
-            TableHeader('备注信息', 'remark'),
+            TableHeader('说明', 'description', False),
+            TableHeader('备注信息', 'remark', False),
+            TableHeader('模板数', 'template_count', True, False, False),
             TableHeader('项目状态', 'archived'),
             TableHeader('更新时间', 'update_time'),
-            TableHeader('创建时间', 'create_time')
+            TableHeader('创建时间', 'create_time', False)
         ]
 
     # def notify_change(self):
@@ -60,13 +62,16 @@ class ProjectPage(BaseTableWidget):
     #     return wrapper
 
     def get_records(self, condition: dict, page=1, page_size=0) -> Tuple[List[dict], int]:
+        archived = condition.get("archived")
         if page_size > 0:
             return self.dao.get_page_data(
-                page, page_size, condition.get("name"),
+                page, page_size, condition.get("name"), archived=archived,
                 order=condition.get("_table_sort"), ids=condition.get("_table_ids"),
             )
         else:
             records = self.dao.get_all()
+            if archived is not None:
+                records = [row for row in records if row.get("archived") == archived]
             return records, len(records)
 
     def get_update_callable(self) -> Callable:
@@ -142,4 +147,5 @@ class ProjectPage(BaseTableWidget):
         pass
 
     def get_query_fields(self) -> List[QueryField]:
-        return [QueryField('text', '项目名称或编号', 'name')]
+        return [QueryField('text', '项目名称或编号', 'name'),
+                QueryField('select', '项目状态', 'archived', [("启用", 0), ("已归档", 1)])]

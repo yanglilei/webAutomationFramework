@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTex
 from src.frame.common.exceptions import BusinessException
 from src.frame.config.config_definition import BATCH, DEFAULT, GLOBAL, NODE
 from .config_form import ConfigForm
-from .desktop_style import use_theme
+from .desktop_style import COMBO_POPUP_STYLE, use_theme
 
 
 def _display(field, value):
@@ -30,18 +30,19 @@ class ConfigDialog(QDialog):
         self.setWindowTitle("参数预览" if preview else "全局参数表单")
         self.resize(810, 605)
         self.setObjectName("configDialog")
-        use_theme(self, """
+        use_theme(self, COMBO_POPUP_STYLE + """
             QDialog#configDialog { background: #f5f7fb; }
-            QTabWidget::pane { background: white; border: 1px solid #d9e0eb; }
-            QTabBar::tab { padding: 9px 18px; color: #51647a; }
+            QTabWidget::pane { background: white; border: 1px solid #d9e0eb; border-radius: 10px; }
+            QTabBar::tab { padding: 9px 18px; color: #51647a; border-top-left-radius: 7px; border-top-right-radius: 7px; }
             QTabBar::tab:selected { color: #145cb0; background: white; border-top: 2px solid #226ac2; }
             QScrollArea { border: none; }
             QWidget#configBody { background: white; }
             QLabel { color: #21334a; }
             QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QComboBox {
-                border: 1px solid #bccbdd; border-radius: 4px; background: white; padding: 5px;
+                border: 1px solid #bccbdd; border-radius: 7px; background: white; padding: 5px;
             }
-            QPushButton { padding: 5px 12px; border-radius: 4px; border: 1px solid #c8d4e4;
+            QComboBox { padding-right: 22px; }
+            QPushButton { padding: 5px 12px; border-radius: 7px; border: 1px solid #c8d4e4;
                           background: white; color: #215994; }
             QPushButton:hover { background: #edf5ff; }
             QPushButton#save:enabled { background: #1665c1; color: white; border-color: #1665c1; }

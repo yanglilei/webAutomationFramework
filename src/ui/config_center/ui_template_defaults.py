@@ -11,7 +11,7 @@ from src.frame.config.config_validator import convert
 from src.frame.dao.base_db import config_object
 from src.ui.widgets.config_field import ConfigField
 from src.ui.widgets.config_dialog import _display
-from src.ui.widgets.desktop_style import use_theme
+from src.ui.widgets.desktop_style import COMBO_POPUP_STYLE, use_theme
 from src.ui.config_center.ui_global_settings import confirm_changes
 
 
@@ -57,14 +57,14 @@ class TemplateDefaultsDialog(QDialog):
         self.controls={}
         self.setWindowTitle(f"模板默认参数 · {self.row['name']}")
         self.resize(900,650)
-        use_theme(self, """
+        use_theme(self, COMBO_POPUP_STYLE + """
             QDialog { background:#f5f7fb; }
             QTabWidget::pane { background:white;border:1px solid #d9e3ee; }
             QTabBar::tab { padding:9px 16px;color:#475870; }
             QTabBar::tab:selected { background:white;color:#125eae;border-top:2px solid #1665c1; }
             QWidget#defaultsBody { background:white; }
             QLabel { color:#24364a; }
-            QLineEdit,QComboBox,QPlainTextEdit,QSpinBox { background:white;border:1px solid #bccbdd;border-radius:4px;padding:5px; }
+            QLineEdit,QComboBox,QPlainTextEdit,QSpinBox { background:white;border:1px solid #bccbdd;border-radius:7px;padding:5px; }
             QLineEdit:disabled,QComboBox:disabled,QPlainTextEdit:disabled,QSpinBox:disabled {
                 background:#f2f5f9;color:#53657a;border-color:#dbe2eb;
             }

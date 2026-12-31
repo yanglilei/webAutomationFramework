@@ -26,6 +26,7 @@ from src.frame.common.exceptions import BusinessException
 from src.frame.common.sys_config import SysConfig
 from src.frame.common.ui import ShadowButton
 from src.frame.dao.async_db_task_scheduler import AsyncTaskScheduler
+from src.ui.widgets.desktop_style import CONTROLS, use_theme
 from src.ui.ui_cell_content_dialog import CellContentDialog
 
 
@@ -817,6 +818,8 @@ class BaseTableWidget(QWidget):
     def _init_table_widget(self):
         # 初始化表头
         self.init_table_headers()
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(40)
 
         # 设置QTableWidget的属性
         # 核心设置：确保行高可拖拽（默认就是Interactive，可显式声明）
@@ -896,6 +899,9 @@ class BaseTableWidget(QWidget):
         dialog.exec_()  # 显示模态窗口
 
     def init_ui(self):
+        use_theme(self, CONTROLS)
+        self.main_layout.setContentsMargins(8, 8, 8, 8)
+        self.main_layout.setSpacing(10)
         if self.is_support_import:
             self.main_layout.addLayout(self._create_import_layout())  # 导入数据布局
 
@@ -1363,7 +1369,7 @@ class BaseTableWidget(QWidget):
 
     def _add_legacy_row_checkbox(self, row, row_key):
         check_box = QCheckBox()
-        check_box.setStyleSheet("QCheckBox::indicator { width: 25px; height: 25px; }")
+        check_box.setStyleSheet("QCheckBox::indicator { width: 16px; height: 16px; }")
         check_box.setChecked(row_key in self.selected_keys)
         check_box.stateChanged.connect(lambda state: self.update_selection(state, row))
         cell = QWidget()

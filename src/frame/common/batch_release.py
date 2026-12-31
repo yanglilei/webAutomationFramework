@@ -28,6 +28,12 @@ class BatchRelease:
         with self._lock:
             return self._result.done()
 
+    @property
+    def waiting_for_close(self):
+        """仅保留窗口或清理失败时允许界面请求关闭。"""
+        with self._lock:
+            return self._wake is not None and not self._requested and not self._result.done()
+
     def request(self):
         """从任意线程发起释放，立即返回 concurrent.futures.Future。
 

@@ -22,6 +22,7 @@ class UserInfoLocation:
     password_start_cell: str
     # 密码结束单元格
     password_end_cell: str
+    selected_rows: Optional[List[int]] = None
 
 
 class IUserManager(ABC):
@@ -94,6 +95,14 @@ class UserManager(IUserManager):
         self.username_end_cell = self.user_info_location.username_end_cell
         self.password_start_cell = self.user_info_location.password_start_cell
         self.password_end_cell = self.user_info_location.password_end_cell
+        self.selected_rows = None
+        self._account_rows = {}
+        if user_info_location.selected_rows is not None:
+            from openpyxl.utils.cell import coordinate_from_string
+            from src.frame.services.user_import_service import selected_rows
+            self.selected_rows = set(selected_rows(vars(user_info_location),
+                                                    coordinate_from_string(self.username_start_cell)[1],
+                                                    coordinate_from_string(self.username_end_cell)[1]))
 
     def batch_update_learning_status(self, user_update_infos: List[dict]) -> bool:
         self.lock.acquire()
@@ -283,6 +292,10 @@ class UserManager(IUserManager):
         username_cell = self._locate_username_cell(username, worksheet)
         if username_cell is not None:
             update_info_cell: Cell = username_cell.offset(0, cell_offset_by_username)
+            if self.selected_rows is not None and update_info_cell.column in (
+                    username_cell.column, worksheet[self.password_start_cell].column):
+                logging.warning("回写列与账号或密码列重合，已停止写入该单元格")
+                return False
             if is_append_update_info:
                 content = ("%s;%s" % (
                     update_info_cell.value, update_info)) if update_info_cell.value is not None else update_info
@@ -293,7 +306,7 @@ class UserManager(IUserManager):
             ret = True
         else:
             # 用户找不到的情况
-            logging.info("用户【%s】找不到，请检查用户名，或者原表是否有改动" % username)
+            logging.info("未找到匹配的原表账号，请检查名单是否有改动")
             ret = False
         return ret
 
@@ -315,7 +328,10 @@ class UserManager(IUserManager):
 
     def get_users(self) -> List[Tuple[str, str]]:
         ret = list()
-        login_infos = self._get_login_info_cell()
+        with self.lock:
+            login_infos = self._get_login_info_cell()
+        if self.selected_rows is not None:
+            self._account_rows = {str(u[0].value).strip(): u[0].row for u, _ in login_infos}
         for info in login_infos:
             username_cell = info[0]
             password_cell = info[1]
@@ -335,6 +351,11 @@ class UserManager(IUserManager):
         try:
             workbook = load_workbook(filename=self.workbook_addr)
             worksheet: Worksheet = workbook[self.sheet_name]
+            if self.selected_rows is not None:
+                account = worksheet[self.username_start_cell].column
+                password = worksheet[self.password_start_cell].column
+                return [((worksheet.cell(row, account),), (worksheet.cell(row, password),))
+                        for row in sorted(self.selected_rows)]
             usernames: List[Tuple[Cell]] = worksheet["%s:%s" % (self.username_start_cell, self.username_end_cell)]
             passwords: List[Tuple[Cell]] = worksheet["%s:%s" % (self.password_start_cell, self.password_end_cell)]
             if len(usernames) != len(passwords):
@@ -357,10 +378,18 @@ class UserManager(IUserManager):
         :param username:
         :return:Cell 单元格位置
         """
+        if self._account_rows:
+            row = self._account_rows.get(str(username))
+            if row is None:
+                return None
+            cell = worksheet.cell(row, worksheet[self.username_start_cell].column)
+            return cell if str(cell.value).strip() == str(username) else None
         ret = None
         usernames: List[Tuple[Cell]] = worksheet["%s:%s" % (self.username_start_cell, self.username_end_cell)]
         if usernames is not None and len(usernames) > 0:
             for u in usernames:
+                if self.selected_rows is not None and u[0].row not in self.selected_rows:
+                    continue
                 if str(u[0].value).strip() == str(username):
                     ret = u[0]
                     break

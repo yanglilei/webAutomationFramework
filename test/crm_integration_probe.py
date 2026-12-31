@@ -29,6 +29,8 @@ def main():
             patch.object(base_db, "DB_FILE_PATH", str(work / "config.db")):
         binding = prepare_query_template(work, root, browser, options.get("workspace_url"))
         page = CrmConnectionPage("integration-test")
+        if "initial_limit" in options:
+            page.limits.edit(options["initial_limit"], page.limits.state, False)
         page.address.setText(options["address"])
         page.name.setText(options.get("name", "浏览器联调工作站"))
         page.code.setText(options["code"])
@@ -55,12 +57,15 @@ class ProbeNode(BasePYNode):
             db.task_tmpl_node_mapping_dao.update_by_task_tmpl_id(template,[{"node_id":a,"next_node_id":b},{"node_id":b}],start_node_id=a)
             local_batch = BatchService().create(template,0,{})
         local_started = False
-        offered = False
+        edited = False
         try:
             deadline = time.monotonic() + 80
             with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
                 while time.monotonic() < deadline and not Path(options["stop"]).exists():
                     app.processEvents()
+                    if not edited and page.bound and (work/"edit-limit").exists():
+                        page.limits.edit(12, page.limits.state, True)
+                        edited = True
                     if (work/"disconnect").exists() and local_started:
                         if page.worker and page.worker.isRunning():
                             page.worker.stop()

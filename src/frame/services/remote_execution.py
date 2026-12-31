@@ -309,6 +309,7 @@ def start_remote(run, binding, credentials):
     method = run.assignment["login_method"]
     if method == "账号密码":
         username, password = credentials["username"], credentials["password"]
+        run.masked_account = username[:1] + "***" + username[-2:] if len(username) >= 5 else "***"
     else:
         username, password = run.batch_no, ""
     run.browser_identity = credentials.get("browser_identity")

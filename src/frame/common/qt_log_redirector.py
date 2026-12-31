@@ -1,4 +1,5 @@
 import contextvars
+from collections import OrderedDict, deque
 import logging
 import re
 import sys
@@ -12,6 +13,25 @@ from src.frame.common.config_file_reader import ConfigFileReader
 from src.frame.common.constants import Constants
 from src.frame.common.decorator.singleton import singleton
 from src.utils.sys_path_utils import SysPathUtils
+
+
+class SafeLogFormatter(logging.Formatter):
+    def format(self, record):
+        return QtLogRedirectorV3._redact(super().format(record))
+
+
+class StructuredLogHandler(logging.Handler):
+    """把业务日志保留为可筛选的记录，同时继续沿用既有文本日志。"""
+
+    def __init__(self, owner):
+        super().__init__(logging.DEBUG)
+        self.owner = owner
+
+    def emit(self, record):
+        try:
+            self.owner.capture_record(record)
+        except Exception:
+            pass
 
 
 class QtLogRedirector(QObject):
@@ -304,6 +324,7 @@ class QtLogRedirectorV2(QObject):
 class QtLogRedirectorV3(QObject):
     """协程 + Qt 日志类改造方案：日志自动携带协程专属用户名，协程启动时调用set_current_user方法"""
     signal = pyqtSignal(str)
+    record_signal = pyqtSignal(object)
 
     # 级别-颜色映射（HTML 颜色码，可自定义）
     LEVEL_COLORS = {
@@ -319,6 +340,88 @@ class QtLogRedirectorV3(QObject):
     # ✅ 核心修改：用协程上下文变量替代线程本地存储
     # 定义上下文变量，默认值为 "FRAMEWORK"
     _username_ctx = contextvars.ContextVar("username", default="FRAMEWORK")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__()
+        self._history = []
+        self._history_lock = threading.RLock()
+        self._debug_windows = OrderedDict()
+        self.total_records = 0
+
+    @staticmethod
+    def _redact(text):
+        pattern = (r"""(?i)(["']?(?:password|passwd|pwd|密码|token|access_token|cookie|authorization|sessionid|username|账号|手机号|secret|api_key)["']?"""
+                   r"""\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^,，;；\n}]+)""")
+        return re.sub(pattern, r"\1***", str(text or ""))
+
+    history = None
+    task_context = contextvars.ContextVar("log_task", default="")
+    _batch_ctx = contextvars.ContextVar("log_batch", default=("", ""))
+
+    _remote_scope = contextvars.ContextVar("log_remote_scope", default="")
+
+    def set_batch(self, number, action, remote_scope=""):
+        self._remote_scope.set(remote_scope)
+        self._batch_ctx.set((number, action))
+        self.task_context.set("")
+
+    @staticmethod
+    def _exception_text(record):
+        return logging.Formatter().formatException(record.exc_info)
+
+    def capture_record(self, record):
+        batch, action = self._batch_ctx.get()
+        instance = self.task_context.get()
+        debug = record.levelno < logging.INFO
+        if debug and not instance:
+            return
+        message = self._redact(record.getMessage())
+        if debug:
+            message = message[:240]
+        entry = {
+            "created": float(record.created), "level": record.levelname,
+            "logger": record.name, "module": record.module, "line": record.lineno,
+            "username": self._redact(getattr(record, "username", self.get_current_user())),
+            "message": message, "batch": batch, "action": action, "task_id": self.task_context.get(),
+            "remote_scope": self._remote_scope.get(),
+            "detail": self._redact(self._exception_text(record)) if record.exc_info else message,
+        }
+        with self._history_lock:
+            if instance and (debug or record.levelno >= logging.ERROR or record.exc_info):
+                key = (batch, action, instance)
+                steps, until, remaining = self._debug_windows.pop(key, (deque(maxlen=12), 0, 0))
+                if debug and not record.exc_info:
+                    if record.created <= until and remaining:
+                        remaining -= 1
+                    else:
+                        steps.append(f"{record.module}:{record.lineno}  {message}")
+                        self._debug_windows[key] = (steps, 0, 0)
+                        if len(self._debug_windows) > 128:
+                            self._debug_windows.popitem(last=False)
+                        return
+                else:
+                    if steps:
+                        entry["detail"] = ("异常前调试步骤\n" + "\n".join(steps) + "\n\n" + entry["detail"])
+                        steps.clear()
+                    until, remaining = record.created + 30, 12
+                self._debug_windows[key] = (steps, until, remaining)
+                if len(self._debug_windows) > 128:
+                    self._debug_windows.popitem(last=False)
+            self.total_records += 1
+            self._history.append(entry)
+            del self._history[:-2000]
+        history = self.history
+        if history is not None:
+            history.append(entry)
+        self.record_signal.emit(entry)
+
+    def records(self):
+        with self._history_lock:
+            return list(self._history)
+
+    def clear_records(self):
+        with self._history_lock:
+            self._history.clear()
 
     # ✅ 改造：设置当前协程的用户名（协程内调用，支持异步/同步场景）
     def set_current_user(self, username: str):
@@ -418,7 +521,7 @@ class QtLogRedirectorV3(QObject):
         )
         if not has_root_file_handler:
             # 文件日志格式 - 保留【%(username)s】占位符，自动显示协程用户名
-            root_formatter = logging.Formatter(
+            root_formatter = SafeLogFormatter(
                 '[%(asctime)s][%(levelname)s][%(username)s]%(module)s:%(lineno)s-%(message)s',
                 "%Y-%m-%d %H:%M:%S"
             )
@@ -442,7 +545,7 @@ class QtLogRedirectorV3(QObject):
         )
         if not has_business_stream_handler:
             # UI日志格式 - 保留【%(username)s】占位符，自动显示协程用户名
-            stream_formatter = logging.Formatter(
+            stream_formatter = SafeLogFormatter(
                 '[%(asctime)s][%(levelname)s][%(username)s]%(module)s:%(lineno)s-%(message)s',
                 "%Y-%m-%d %H:%M:%S"
             )
@@ -453,6 +556,10 @@ class QtLogRedirectorV3(QObject):
             # 为UI Handler绑定「用户上下文过滤器」
             stream_handler.addFilter(self.UserContextFilter(self))
             business_logger.addHandler(stream_handler)
+
+        if not any(isinstance(h, StructuredLogHandler) and h.owner is self
+                   for h in business_logger.handlers):
+            business_logger.addHandler(StructuredLogHandler(self))
 
         return business_logger
 

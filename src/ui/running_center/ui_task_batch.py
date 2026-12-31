@@ -1,21 +1,25 @@
-from typing import List, Tuple, Dict, Callable, Optional
-
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QInputDialog,
-                             QLabel, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
-import json
 import difflib
+import json
+from collections import Counter
+from typing import Callable, List, Optional, Tuple
+
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal
+from PyQt5.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView,
+                             QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
+                             QPushButton, QVBoxLayout, QWidget)
+
+from src.frame.services import batch_roster, local_schedule
+from src.ui.running_center import ui_roster, batch_cards as cards
 from src.frame.services.batch_service import BATCH_STATUS_LABELS, BatchService
 from src.frame.services.snapshot_service import sync_conflicts
 from src.frame.services.execution_service import task_manager
 from src.frame.common import constants
 
-from src.frame.base.ui.base_table_widget import BaseTableWidget, EditableField, TableHeader, QueryField
+from src.frame.base.ui.base_table_widget import BaseTableWidget, TableHeader, QueryField
 from src.frame.dao.db_manager import db
-from src.frame.services.task_type_catalog import TaskTypeTable, type_labels
+from src.frame.services.task_type_catalog import TaskTypeTable
 from src.ui.running_center.ui_batch_config import BatchConfigDialog
-from src.ui.widgets.desktop_style import CONTROLS, SELECTED, desktop_theme, set_tone, use_theme
+from src.ui.widgets.desktop_style import CONTROLS, desktop_theme, set_tone, use_theme
 
 
 class UITaskBatch(TaskTypeTable, BaseTableWidget):
@@ -24,19 +28,22 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
     """
 
     feedback_requested = pyqtSignal(str)
+    retry_requested = pyqtSignal(int, list)
+    start_requested = pyqtSignal(list)
+    close_requested = pyqtSignal(list)
+    retained_changed = pyqtSignal(bool)
 
     def __init__(self, run_mode: Optional[int] = None):
         self.run_mode = run_mode
+        self.expansion = {}
+        self.start_enabled = True
+        self.retained = set()
+        self._card_keys = {}
+        self.failed_only = QCheckBox("仅看失败")
+        self.timeout_only = QCheckBox("反馈超时")
         self.task_batch_dao = db.task_batch_dao
-        self.project_dao = db.project_dao
-        self.task_tmpl_dao = db.task_tmpl_dao
         self.execute_status_mapping = BATCH_STATUS_LABELS.copy()
-        self.user_mode_mapping = {0: "无用户", 1: "表格", 2: "文本"}
-        self.run_mode_mapping = {1: "全自动", 2: "半自动"}
-        self.project_options = []
-        self.project_mapping = {}
-        self.force_stop_action = None
-        self.btn_force_terminate: Optional[QPushButton] = None  # 强制终止按钮
+        self.run_mode_mapping = {1: "全自动任务", 2: "半自动任务"}
         self._located_batch_id = None
         self._located_batch_no = ""
         self._focus_located_batch = False
@@ -45,25 +52,22 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
 
     def init_ui(self):
         super().init_ui()
-        use_theme(self, CONTROLS)
-        desktop_theme().changed.connect(self._recolor_rows)
-        self.main_layout.setContentsMargins(6, 4, 6, 4)
-        self.main_layout.setSpacing(8)
+        use_theme(self, CONTROLS + cards.STYLE)
+        desktop_theme().changed.connect(self._restore_style)
+        self.main_layout.setContentsMargins(0, 13, 0, 0)
+        self.main_layout.setSpacing(12)
+        self.table.setObjectName("batchList")
         self.table.setAccessibleName("任务批次列表")
-        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(32)
-        self.btn_query.setProperty("role", "primary")
-        for key, name in (("project_name", "项目名称"), ("batch_no", "批次号")):
-            field = self.query_widgets[key]
-            field.setAccessibleName(name)
-            field.setClearButtonEnabled(True)
-            field.returnPressed.connect(self.btn_query.click)
-        self.query_widgets["execute_status"].setAccessibleName("批次状态")
-
-        header = QLabel("任务批次")
-        header.setProperty("pageTitle", True)
-        self.main_layout.insertWidget(0, header)
+        self.table.horizontalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+        self.table.setColumnWidth(0, 32)
+        self.table.setColumnHidden(0, True)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.setSelectionMode(self.table.NoSelection)
+        self.table.setEditTriggers(self.table.NoEditTriggers)
+        self.table.cellDoubleClicked.disconnect(self.on_cell_double_clicked)
+        self.table.setContextMenuPolicy(Qt.NoContextMenu)
         self.feedback = QFrame()
         self.feedback.setProperty("card", True)
         feedback_layout = QHBoxLayout(self.feedback)
@@ -75,120 +79,237 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
         self.leave_location = QPushButton("返回批次列表")
         self.leave_location.clicked.connect(self._leave_batch_location)
         feedback_layout.addWidget(self.leave_location)
-        self.main_layout.insertWidget(2, self.feedback)
+        self.main_layout.insertWidget(1, self.feedback)
         self.feedback.hide()
+        self.detail_panel = ui_roster.RosterDetailPanel(self)
+        self.detail_panel.close_requested.connect(self._close_details)
+        self.detail_panel.feedback_requested.connect(self.feedback_requested)
+        self.detail_panel.retry_requested.connect(self._retry_from_details)
+        self.detail_panel.hide()
+        from src.ui.widgets.inline_detail import InlineDetail
+        self.expanded = InlineDetail(self.table, self.detail_panel)
+        self.failed_only.toggled.connect(self._query)
+        self.timeout_only.toggled.connect(self._query)
+        self.batch_delete_prompt = "确认删除已勾选的 {count} 个批次？Excel 任务须勾选整组且全部未启动。"
+        self.refresh_running = QTimer(self)
+        self.refresh_running.setInterval(3000)
+        self.refresh_running.timeout.connect(self._refresh_running)
+        self.refresh_running.start()
+
+    def _control_options(self):
+        menu = self.control_menu
+        menu.clear()
+        rows = self.get_selected_rows()
+
+        def option(label, op):
+            action = menu.addAction(label)
+            action.triggered.connect(lambda: self._control(rows, label, op))
+        if rows and all(r.get("interrupted_at") and r["execute_status"] == 1 for r in rows):
+            if all(r["dispatch_state"] in ("confirm", "paused") for r in rows):
+                option("确认恢复排队", "recover")
+                option("取消未启动批次", "close")
+            elif all(r["dispatch_state"] == "review" for r in rows):
+                option("已核对，结束中断记录", "close")
+        elif len(rows) == 1 and rows[0]["execute_status"] == 1:
+            state = rows[0].get("dispatch_state")
+            if state in ("queued", "paused"):
+                option("取消本批", "cancel")
+            if state == "running":
+                option("停止本批", "stop")
+            group = [r for r in self.current_page_records if r["group_no"] == rows[0].get("group_no")]
+            if len(group) == rows[0].get("group_size", 0) and len(group) > 1:
+                option("暂停后续批次", "pause")
+                option("恢复后续批次", "resume")
+                option("停止整组", "stop_group")
+        if not menu.actions() or menu.actions()[-1].isSeparator():
+            menu.addAction("请勾选一个调度中批次或同类中断记录").setEnabled(False)
+
+    def _control(self, rows, label, op, confirmed=None):
+        from src.frame.common.activate_manager import ActivationManager
+        if op in ("recover", "resume") and constants.IS_NEED_ACTIVATION and not ActivationManager().is_activate():
+            QMessageBox.warning(self, label, "请先激活软件")
+            return
+        msg = "\n".join(f"{r['task_tmpl_name']} · {r['batch_no']} · {r['total_user']} 人" for r in rows)
+        scope = {"cancel":"仅取消本批。后续批次将继续排队。", "stop":"仅停止本批。后续批次将继续排队。",
+                 "pause":"暂停本组尚未启动的批次并释放预留。已运行的账号继续执行。",
+                 "resume":"本组已暂停的批次将重新等待名额。", "recover":"复查原名单后重新排队。",
+                 "stop_group":"停止本组已提交的所有运行批次并取消后续排队。",
+                 "close":"请先核对原执行结果，结束后不再自动执行。"}
+        if confirmed is None and QMessageBox.question(
+                self, label, msg + "\n\n" + scope[op] + "\n确认继续？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        manager = task_manager()
+        actions = {r["id"]: r["dispatch_action"] for r in rows}
+
+        def apply():
+            if op == "close":
+                local_schedule.close_interruption(db, actions)
+            elif op == "recover":
+                try:
+                    manager.start_ids(list(actions), recover=actions, confirmed=confirmed)
+                except batch_roster.StartConflict as exc:
+                    return exc
+            else:
+                manager.schedule_command(rows[0]["batch_no"], rows[0]["action_id"], op)
+
+        def finished(ok, message, result):
+            self._dispatch_enabled(True)
+            if isinstance(result, batch_roster.StartConflict):
+                if QMessageBox.question(self, label, str(result), QMessageBox.Yes | QMessageBox.No,
+                                        QMessageBox.No) == QMessageBox.Yes:
+                    self._control(rows, label, op, result.conflicts)
+                return
+            if ok:
+                self.clear_selection()
+                QTimer.singleShot(250, self.async_refresh_table)
+            else:
+                QMessageBox.warning(self, label, message)
+
+        if not self.control.isEnabled():
+            return
+        self._dispatch_enabled(False)
+        self.async_task_scheduler.submit_task(apply, finished_callback=finished)
+
+    def _dispatch_enabled(self, enabled):
+        self.control.setEnabled(enabled)
+        for button in self.table.findChildren(QPushButton):
+            if button.property("dispatch"):
+                button.setEnabled(enabled)
+
+    def _refresh_running(self):
+        if self.isVisible() and (self.timeout_only.isChecked() or self.retained != set(task_manager().retained_windows())
+                                 or any(row["execute_status"] == 1 for row in self.current_page_records)):
+            self.async_refresh_table()
+
+    def _create_query_ui(self):
+        line = QHBoxLayout()
+        line.setSpacing(10)
+        search = self.query_widgets["batch_no"] = QLineEdit()
+        search.setObjectName("batchSearch")
+        search.setPlaceholderText("项目、文件名或批次")
+        search.setAccessibleName("搜索项目、模板、文件或批次")
+        search.setClearButtonEnabled(True)
+        search.setMinimumWidth(165)
+        search.setMaximumWidth(240)
+        search.setMinimumHeight(35)
+        search.returnPressed.connect(self._query)
+        search.textChanged.connect(lambda value: self._query() if not value else None)
+        line.addWidget(search, 1)
+        self.btn_query = cards.action("", self._query, "small", "search", "查询")
+        line.addWidget(self.btn_query)
+        state = self.query_widgets["execute_status"] = cards.StateFilter()
+        state.setObjectName("batchState")
+        state.setAccessibleName("批次状态")
+        state.setMinimumHeight(35)
+        state.setFixedWidth(123)
+        state.addItem("全部状态", None)
+        for name, code in self.get_query_fields()[-1].options:
+            state.addItem(name, code)
+        state.currentIndexChanged.connect(self._query)
+        line.addWidget(state)
+        line.addStretch(1)
+        line.addWidget(self.failed_only)
+        line.addWidget(self.timeout_only)
+        self.expand_menu = cards.action("智能展开", style="small", symbol="down")
+        menu = QMenu(self.expand_menu)
+        menu.addAction("智能展开", self._restore_expansion)
+        menu.addAction("全部展开", lambda: self._expand_page(True))
+        menu.addAction("全部收起", lambda: self._expand_page(False))
+        self.expand_menu.setMenu(menu)
+        line.addWidget(self.expand_menu)
+        self.multi = cards.action("批量操作", style="small")
+        self.multi.setCheckable(True)
+        self.multi.toggled.connect(self._toggle_bulk)
+        line.addWidget(self.multi)
+        return line
+
+    def _query(self):
+        self.page_num = 1
+        self.table.verticalScrollBar().setValue(0)
+        self.async_refresh_table()
+
+    def _toggle_bulk(self, enabled):
+        self.multi.setText("退出批量" if enabled else "批量操作")
+        self.expand_menu.setEnabled(not enabled)
+        self.table.setColumnHidden(0, not enabled)
+        self.bulk.setVisible(enabled)
+        if not enabled:
+            self.clear_selection()
+        self._render_groups()
 
     def create_toolbar_layout(self):
-        return super().create_toolbar_layout(separate_actions=True)
+        line = QHBoxLayout()
+        self.bulk = QWidget()
+        bar = self.bulk_actions = QHBoxLayout(self.bulk)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(6)
+        select = QPushButton("批量选择")
+        options = QMenu(select)
+        options.addAction("全选本页", self.select_all_current_page)
+        options.addAction("反选本页", self.invert_selection_current_page)
+        options.addAction("清空选择", self.clear_selection)
+        select.setMenu(options)
+        bar.addWidget(select)
+        self.lbl_selected = QLabel("已选 0 条")
+        bar.addWidget(self.lbl_selected)
+        bar.addStretch()
+        self.control = QPushButton("调度与恢复")
+        self.control_menu = QMenu(self.control)
+        self.control.setMenu(self.control_menu)
+        self.control_menu.aboutToShow.connect(self._control_options)
+        bar.addWidget(self.control)
+        bar.addWidget(cards.action("同步配置", self.sync_config))
+        bar.addWidget(cards.action("批量删除", self.batch_delete, "stop"))
+        line.addWidget(self.bulk)
+        self.bulk.hide()
+        return line
+
+    def create_pagination_ui(self):
+        line = QHBoxLayout()
+        self.pagination = QWidget()
+        pager = super().create_pagination_ui()
+        pager.setContentsMargins(0, 0, 0, 0)
+        pager.takeAt(pager.count() - 1)
+        pager.insertStretch(1)
+        self.le_page_num.setMaximumWidth(70)
+        self.pagination.setLayout(pager)
+        line.addWidget(self.pagination)
+        self.pagination.hide()
+        return line
+
+    def update_pagination(self, total_count):
+        super().update_pagination(total_count)
+        self.pagination.setVisible(total_count > self.page_size or self.page_size != 10)
 
     def get_headers(self) -> List[TableHeader]:
-        return [
-            TableHeader('ID', 'id'),
-            TableHeader('批次号', 'batch_no'),
-            TableHeader('状态', 'execute_status'),
-            TableHeader('项目名称', 'project_name'),
-            TableHeader('任务模板名', 'task_tmpl_name'),
-            TableHeader('任务类型', 'business_type'),
-            TableHeader('配置版本', 'config_status', is_edit_visible=False, is_add_visible=False),
-            TableHeader('运行模式', 'run_mode'),
-            TableHeader('用户模式', 'user_mode'),
-            TableHeader('加入批次时间', 'queue_time'),
-            TableHeader('用户列表', 'user_info'),
-            TableHeader('全局参数', 'global_config'),
-            TableHeader('优先级', 'priority'),
-            TableHeader('总用户数', 'total_user'),
-            TableHeader('成功用户数', 'success_user'),
-            TableHeader('失败用户数', 'fail_user'),
-            TableHeader('备注信息', 'remark'),
-            # ('更新时间', 'update_time'),
-            # ('创建时间', 'create_time')
-        ]
+        return [TableHeader("ID", "id", False), TableHeader("批次", "batch_no")]
 
     def build_query_condition(self) -> dict:
         if self._located_batch_id is not None:
             return {"batch_id": self._located_batch_id, "run_mode": self.run_mode}
         ret = super().build_query_condition()
         ret["run_mode"] = self.run_mode
+        ret["failed"] = self.failed_only.isChecked()
+        if self.timeout_only.isChecked():
+            ret["feedback_timeout"] = True
+        if ret.get("execute_status") in local_schedule.LABELS:
+            ret["dispatch_state"] = ret["execute_status"]
+            ret["execute_status"] = 1
         return ret
 
-    def first_load_data(self):
-        self.async_task_scheduler.submit_task(self.project_dao.get_all,
-                                              finished_callback=self.on_first_load_data_finished)
-
-    def on_first_load_data_finished(self, status, msg, records):
-        if status:
-            self.update_project_info(records)
-        super().first_load_data()
-
-    def update_project_info(self, records: List[Dict]):
-        self.project_options = [(record.get("name"), record.get("id")) for record in records]
-        self.project_mapping = {record.get("id"): record.get("name") for record in records}
-
     def get_records(self, condition: dict, page=1, page_size=0) -> Tuple[List[dict], int]:
-        if condition.get("batch_id") is not None:
-            records = self.task_batch_dao.get_list_by_page(
-                page_size=1, run_mode=condition.get("run_mode"), batch_id=condition["batch_id"])
-            count = len(records)
-        elif page_size > 0:
-            records, count = self.task_batch_dao.get_page_data(page, page_size,
-                                                               condition.get("batch_no"),
-                                                               condition.get("project_name"),
-                                                               run_mode=condition.get("run_mode"),
-                                                               execute_status=condition.get("execute_status"))
-        else:
-            records = self.task_batch_dao.get_all()
-            return records, len(records)
+        records, count = self.task_batch_dao.local_page(condition, page, page_size or 10)
+        from src.frame.services.local_feedback import timeout_records
+        timeout_batches = Counter(r["batch_no"] for r in timeout_records())
         for record in records:
-            if record.get("global_config") is None:
-                record["global_config"] = ""
+            if record["plan"]:
+                record.update(ui_roster.roster_summary(record))
+            record["feedback_timeout"] = timeout_batches[record["batch_no"]]
         return records, count
-
-    def _is_empty(self, val):
-        return True if val is None or not str(val).strip() else False
-
-    # def add_widget_to_toolbar(self) -> List[QWidget]:
-    #     """
-    #     添加自定义控件到工具栏
-    #     子类可自行扩展
-    #     :return : List[QWidget] 控件列表
-    #     """
-    #     self.btn_force_terminate = QPushButton("强制终止")
-    #     self.btn_force_terminate.clicked.connect(self.on_force_terminate_clicked)
-    #     return [self.btn_force_terminate]
-
-    # def on_force_terminate_clicked(self):
-    #     rows = self.get_selected_rows()
-    #     if not rows:
-    #         QMessageBox.warning(self, "提示", "请选择要强制终止的批次")
-    #         return
-    #
-    #     # TODO 处理强制终止的逻辑
-    #     for row in rows:
-    #         batch_id = row.get("id")
-    #         # 发送信号给TaskManager
-    #         # self.task_batch_dao.update_by_id(batch_id, {"execute_status": 4})
-
-    def prepare_for_add(self, data):
-        # 示例：验证必填字段
-        # if (self._is_empty(data.get('name')) or self._is_empty(data.get('domain'))
-        #         or self._is_empty(data.get('login_interval'))):
-        #     QMessageBox.warning(self, "验证错误", "必要字段不能为空！")
-        #     return False
-        return True
 
     def get_add_one_callable(self) -> Callable:
         return self.task_batch_dao.add_one
-
-    def add_widget_to_toolbar(self):
-        copy = QPushButton("复制为新任务")
-        copy.clicked.connect(lambda: self.configure_selected(duplicate=True))
-        edit = QPushButton("修改任务配置")
-        edit.clicked.connect(lambda: self.configure_selected(duplicate=False))
-        sync = QPushButton("预览并同步配置")
-        sync.clicked.connect(self.sync_config)
-        feedback = QPushButton("查看反馈")
-        feedback.clicked.connect(self.view_feedback)
-        return [copy, edit, sync, feedback]
 
     def view_feedback(self):
         rows = self.get_selected_rows()
@@ -196,30 +317,6 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
             QMessageBox.information(self, "查看反馈", "请选择一个批次")
             return
         self.feedback_requested.emit(rows[0]["batch_no"])
-
-    def create_context_menu(self):
-        menu = super().create_context_menu()
-        self.edit_action.setText("修改任务配置")
-        self.feedback_action = menu.addAction("查看反馈")
-        self.copy_action = menu.addAction("复制为新任务")
-        return menu
-
-    def handle_menu_action(self, action, row):
-        if action == self.feedback_action:
-            record = self._get_row_data(row)
-            if record:
-                self.feedback_requested.emit(record["batch_no"])
-        elif action == self.copy_action:
-            record = self._get_row_data(row)
-            if record:
-                self.configure_batch(record["id"], duplicate=True)
-        else:
-            super().handle_menu_action(action, row)
-
-    def edit_record(self, row):
-        record = self._get_row_data(row)
-        if record:
-            self.configure_batch(record["id"], duplicate=False)
 
     def configure_selected(self, *, duplicate):
         rows = self.get_selected_rows()
@@ -235,6 +332,17 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
                 if not ActivationManager().is_activate():
                     QMessageBox.warning(self, "提示", "请先激活软件")
                     return
+            with db.get_db_connection() as conn:
+                group = batch_roster.get_group(conn, batch_id)
+            if group:
+                saved_id = ui_roster.edit_group(self, group, duplicate)
+                if saved_id:
+                    self.clear_selection()
+                    if duplicate:
+                        self.show_batch(saved_id, self.task_batch_dao.get_by_id(saved_id)["batch_no"])
+                    else:
+                        self.async_refresh_table()
+                return
             service = BatchService()
             draft = service.load_draft(batch_id, duplicate=duplicate)
             dialog = BatchConfigDialog(service, draft, duplicate=duplicate, parent=self)
@@ -335,111 +443,11 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
                 raise ValueError("运行中的批次不可删除")
             return self.task_batch_dao.delete_by_ids(ids)
 
-    def get_edit_metadata(self) -> dict:
-        projects = self.project_dao.get_all()
-        task_tmpls = self.task_tmpl_dao.get_all()
-        project_options = [(project.get("name"), project.get("id")) for project in projects]
-        task_tmpl_options = [(task_tmpl.get("name"), task_tmpl.get("id")) for task_tmpl in task_tmpls]
-
-        metadata = {
-            # "project_name": EditableField("project_name", "select", project_options, "project_id",
-            #                             self.create_related_value_getter(project_options)),
-            "project_name": EditableField("project_name", "select", project_options, "project_id"),
-            "task_tmpl_name": EditableField("task_tmpl_name", "select", task_tmpl_options,
-                                            "task_tmpl_id"),
-            "business_type": EditableField("business_type", "select",
-                                           [(value, key) for key, value in
-                                            self.business_type_mapping.items()]),
-            "user_mode": EditableField("user_mode", "select",
-                                       [(value, key) for key, value in
-                                        self.user_mode_mapping.items()]),
-            "run_mode": EditableField("run_mode", "select",
-                                      [(value, key) for key, value in self.run_mode_mapping.items()]),
-            "execute_status": EditableField("execute_status", "select",
-                                            [(value, key) for key, value in
-                                             self.execute_status_mapping.items()]),
-            "user_info": EditableField("user_info", "textedit"),
-            "global_config": EditableField("global_config", "textedit"),
-            "queue_time": EditableField("queue_time", "label"),
-            "batch_no": EditableField("batch_no", "label"),
-            "total_user": EditableField("total_user", "label"),
-            "success_user": EditableField("success_user", "label"),
-            "fail_user": EditableField("fail_user", "label"),
-        }
-
-        for key in ("project_name", "task_tmpl_name", "business_type", "user_mode", "run_mode",
-                    "execute_status", "user_info", "global_config"):
-            metadata[key] = EditableField(key, "label")
-        return metadata
-
-    def get_add_metadata(self) -> dict:
-        projects = self.project_dao.get_all()
-        task_tmpls = self.task_tmpl_dao.get_all()
-        project_options = [(project.get("name"), project.get("id")) for project in projects]
-        task_tmpl_options = [(task_tmpl.get("name"), task_tmpl.get("id")) for task_tmpl in task_tmpls]
-
-        metadata = {
-            # "project_name": EditableField("project_name", "select", project_options, "project_id",
-            #                             self.create_related_value_getter(project_options)),
-            "project_name": EditableField("project_name", "select", project_options, "project_id"),
-            "task_tmpl_name": EditableField("task_tmpl_name", "select", task_tmpl_options,
-                                            "task_tmpl_id"),
-            "business_type": EditableField("business_type", "select",
-                                           [(value, key) for key, value in
-                                            self.business_type_mapping.items()]),
-            "user_mode": EditableField("user_mode", "select",
-                                       [(value, key) for key, value in
-                                        self.user_mode_mapping.items()]),
-            "run_mode": EditableField("run_mode", "select",
-                                      [(value, key) for key, value in self.run_mode_mapping.items()]),
-            "execute_status": EditableField("execute_status", "select",
-                                            [(value, key) for key, value in
-                                             self.execute_status_mapping.items()], visible=False),
-            "user_info": EditableField("user_info", "textedit"),
-            "global_config": EditableField("global_config", "textedit"),
-            "queue_time": EditableField("queue_time", visible=False),
-            "batch_no": EditableField("batch_no", visible=False),
-            "total_user": EditableField("total_user", visible=False),
-            "success_user": EditableField("success_user", visible=False),
-            "fail_user": EditableField("fail_user", visible=False),
-        }
-
-        return metadata
-
-    def validate_import_data(self, data):
-        # 验证导入数据的有效性
-        # return bool(data.get('product_name'))
-        return True
-
-    def delete_all(self):
-        pass
-
-    def get_field_mapping(self) -> Dict:
-        running_color = '#00748b' if desktop_theme().name == 'cyan' else '#005ee5'
-        colors = {0: '#7c2ac7', 1: running_color, 2: '#067a38', 3: '#cc2044'}
-        execute_status_mapping = {
-            status: f"<span style='color: {colors[status]}; font-weight: 600'>{label}</span>"
-            for status, label in self.execute_status_mapping.items()
-        }
-
-        return {
-            "execute_status": execute_status_mapping,
-            "run_mode": self.run_mode_mapping,
-            "user_mode": self.user_mode_mapping,
-            "project_id": self.project_mapping,
-            "business_type": self.business_type_mapping
-        }
-        # return {
-        #         "start_mode": self.start_mode_mapping,
-        #         "status": self.status_mapping,
-        #         "project_id": self.project_mapping,
-        #         "is_quit_browser_when_finished": self.is_quit_browser_when_finished_mapping,
-        #         }
-
     def get_query_fields(self) -> List[QueryField]:
-        return [QueryField('text', '项目名称', 'project_name'), QueryField('text', '批次号', 'batch_no'),
+        return [QueryField('text', '搜索', 'batch_no'),
                 QueryField('select', '状态', 'execute_status',
-                            options=[(label, status) for status, label in self.execute_status_mapping.items()])]
+                            options=[(label, status) for status, label in self.execute_status_mapping.items()] +
+                                    [(local_schedule.LABELS[s], s) for s in ("queued","paused","confirm","review")])]
 
     def _show_feedback(self, message, tone=""):
         self.feedback_label.setText(message)
@@ -451,10 +459,22 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
         self.clear_selection()
         self.page_num = 1
         self.table.clearSelection()
+        self._close_details()
+        self._clear_cards()
         super().render_table(True, "", ([], 0))
 
+    def _clear_cards(self):
+        # Qt defers removal of old index widgets. Hide them before painting card gaps.
+        for index in range(self.table.rowCount()):
+            for column in (0, 2):
+                cell = self.table.cellWidget(index, column)
+                if cell:
+                    cell.hide()
+        self._card_keys.clear()
+        self.table.setRowCount(0)
+
     def _set_search_enabled(self, enabled):
-        for control in (*self.query_widgets.values(), self.btn_query,
+        for control in (*self.query_widgets.values(), self.btn_query, self.failed_only, self.timeout_only,
                         self.le_page_num, self.cmb_page_size):
             control.setEnabled(enabled)
         if enabled:
@@ -482,62 +502,215 @@ class UITaskBatch(TaskTypeTable, BaseTableWidget):
         self.query_widgets["batch_no"].setFocus(Qt.OtherFocusReason)
         self.async_refresh_table()
 
+    def _restore_expansion(self):
+        self.expand_menu.setText("智能展开")
+        self.expansion.clear()
+        self._render_groups()
+
+    def _expand_page(self, expanded):
+        self.expand_menu.setText("全部展开" if expanded else "全部收起")
+        self.expansion.update({r["group_no"]: expanded for r in self.current_page_records if r["group_no"]})
+        self._render_groups()
+
+    def _toggle_group(self, key, expanded):
+        self.expand_menu.setText("手动展开")
+        self.expansion[key] = not expanded
+        self._render_groups()
+
+    def _details(self, record, reveal=True):
+        if self.expanded.row >= 0 and self.detail_panel.record["id"] == record["id"]:
+            self._close_details()
+            return
+        for index, item in enumerate(self.current_page_records):
+            if item["id"] == record["id"] and not self.table.isRowHidden(index):
+                cell = self.table.cellWidget(index, 2)
+                if not cell or not cell.findChild(QPushButton, "batchDetail"):
+                    return
+                self.detail_panel.set_record(item)
+                # A one-account batch should not leave a tall, empty nested table.
+                footer = 0 if self.detail_panel.history.isHidden() else 52
+                height = min(320, 122 + footer + self.detail_panel.table.rowCount() * 34)
+                self.expanded.open(index, min(height, max(208, self.table.viewport().height()-78)), reveal)
+                self._detail_icon(index, True)
+                return
+
+    def _detail_icon(self, index, opened):
+        cell = self.table.cellWidget(index, 2)
+        button = cell.findChild(QPushButton, "batchDetail") if cell else None
+        if button:
+            button.setText("收起" if opened else "详情")
+            button.setIcon(cards.icon("up" if opened else "down", desktop_theme().color(cards.PRIMARY)))
+
+    def _close_details(self):
+        if self.expanded.row >= 0:
+            self._detail_icon(self.expanded.row, False)
+        self.expanded.close()
+
+    def _retry_from_details(self, batch_id, rows):
+        self._close_details()
+        if constants.IS_NEED_ACTIVATION:
+            from src.frame.common.activate_manager import ActivationManager
+            if not ActivationManager().is_activate():
+                QMessageBox.warning(self, "提示", "请先激活软件")
+                return
+        self.retry_requested.emit(batch_id, rows)
+
+    def _restore_style(self):
+        self._card_keys.clear()
+        self._render_groups()
+
+    def set_start_enabled(self, enabled):
+        self.start_enabled = enabled
+        for button in self.table.findChildren(QPushButton, "batchStart"):
+            button.setEnabled(enabled)
+
+    def _remove_pending(self, rows):
+        ids = [r["id"] for r in rows]
+        scope = f"整组 {len(ids)} 个批次" if len(ids) > 1 else "此批次"
+        if QMessageBox.question(self, "删除待运行任务", f"确认删除{scope}？原名单文件不受影响。",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            self._pending_delete_ids = ids
+            self.do_delete(ids)
+
+    def add_actions(self, layout, records, group, child=False):
+        row = records[0]
+        code = row["execute_status"]
+        state = row["dispatch_state"]
+        complete = len(records) >= row.get("group_size", 0)
+        pending = [r for r in records if r["execute_status"] == 0]
+        live = [r for r in records if r["execute_status"] == 1]
+
+        def control(targets, title, op, style="link", symbol=None):
+            button = cards.action(title, lambda: self._control(targets, title, op), style, symbol)
+            button.setProperty("dispatch", True)
+            button.setEnabled(self.control.isEnabled())
+            layout.addWidget(button)
+
+        if not group:
+            if row["plan"]:
+                detail = cards.action("详情", lambda: self._details(row), "link", "down")
+                detail.setObjectName("batchDetail")
+                layout.addWidget(detail)
+            else:
+                layout.addWidget(cards.action("执行反馈", lambda: self.feedback_requested.emit(row["batch_no"]), "link"))
+        if group and complete and live and len({r["action_id"] for r in live}) == 1 and not any(
+                r["interrupted_at"] for r in live):
+            states = {r["dispatch_state"] for r in live}
+            if "paused" in states:
+                control(live, "恢复后续批次", "resume", "normal", "play")
+            elif "queued" in states:
+                control(live, "暂停后续批次", "pause", "normal", "pause")
+            if states & {"queued", "running", "paused"}:
+                control(live, "停止整组", "stop_group", "stop")
+        elif not group and code == 1:
+            if row["interrupted_at"]:
+                if state in ("confirm", "paused"):
+                    control(records, "恢复排队", "recover")
+                    control(records, "取消", "close", "stop")
+                elif state == "review":
+                    control(records, "结束中断", "close")
+            elif state == "running":
+                control(records, "停止本批", "stop", "stop")
+            elif state in ("queued", "paused"):
+                control(records, "取消本批", "cancel", "small")
+        retained = [r for r in records if r["batch_no"] in self.retained]
+        if retained and (not group or not live):
+            layout.addWidget(cards.action("关闭保留窗口", lambda: self.close_requested.emit(retained), "link"))
+        if pending and not child and complete:
+            if len(pending) == len(records) and all(r["action_id"] is None for r in records):
+                layout.addWidget(cards.action("", lambda: self._remove_pending(records), "small", "trash",
+                                              "删除整组" if group else "删除本批"))
+                layout.addWidget(cards.action("编辑", lambda: self.configure_batch(row["id"], duplicate=False),
+                                              "normal", "edit"))
+            if not live:
+                start = cards.action("开始运行" if len(pending) == len(records) else "运行剩余批次",
+                                     lambda: self.start_requested.emit(pending), "start", "play")
+                start.setEnabled(self.start_enabled)
+                start.setObjectName("batchStart")
+                layout.addWidget(start)
+        if not child and not live and not pending:
+            layout.addWidget(cards.action("复制创建", lambda: self.configure_batch(row["id"], duplicate=True),
+                                          "normal", "add", "复制整组" if row.get("group_size",0) > 1 else "复制创建"))
+
+    def _render_groups(self):
+        self._close_details()
+        groups = {}
+        for i, record in enumerate(self.current_page_records):
+            groups.setdefault(record["group_no"] or record["id"], []).append(i)
+        manager = task_manager()
+        messages = manager.schedule_messages()
+        self.retained = set(manager.retained_windows())
+        self.retained_changed.emit(any(r["batch_no"] in self.retained for r in self.current_page_records))
+        for key, rows in groups.items():
+            records = [self.current_page_records[i] for i in rows]
+            for record in records:
+                record["schedule"] = messages.get(record["batch_no"], "")
+            active = any(r["execute_status"] in (0, 1) or r["fail_user"] for r in records)
+            expanded = self.expansion.get(key, active)
+            if self._focus_located_batch and len(rows) > 1:
+                self.expansion[key] = expanded = True
+            if self.multi.isChecked():
+                expanded = True
+            for index, i in enumerate(rows):
+                hidden = index > 0 and not expanded
+                self.table.setRowHidden(i, hidden)
+                if hidden:
+                    if i in self.selected_rows:
+                        self._set_row_selected(i, False)
+                    continue
+                # Leave unchanged card widgets and keyboard focus intact between live updates.
+                snapshot = tuple(r.copy() for r in records) if not index else records[index].copy()
+                signature = (snapshot, index, expanded, self.multi.isChecked(), len(rows),
+                             tuple(r["batch_no"] in self.retained for r in records) if not index
+                             else records[index]["batch_no"] in self.retained, self._located_batch_id)
+                if self._card_keys.get(i) == signature:
+                    continue
+                previous = self.table.cellWidget(i, 2)
+                if previous:
+                    previous.hide()
+                cell = cards.card_row(self, records, index, expanded)
+                self.table.setCellWidget(i, 2, cell)
+                self.table.setRowHeight(i, cell.height())
+                self._card_keys[i] = signature
+        self.current_page_rows = {i for i in range(self.table.rowCount()) if not self.table.isRowHidden(i)}
+
     def render_table(self, status, msg, table_data):
         if not status:
             self._reset_batch_rows()
             self._focus_located_batch = False
             self._show_feedback(f"无法加载批次：{msg}", "error")
             return
+        position = self.table.verticalScrollBar().value(), self.table.horizontalScrollBar().value()
+        expanded = self.detail_panel.record if self.expanded.row >= 0 else None
+        self._close_details()
+        if [r["id"] for r in table_data[0]] != [r["id"] for r in self.current_page_records]:
+            self._clear_cards()
         super().render_table(status, msg, table_data)
+        for i in range(self.table.rowCount()):
+            self.table.item(i, 2).setText("")
+        self._render_groups()
+        if expanded:
+            self._details(expanded, reveal=False)
+        self.table.verticalScrollBar().setValue(position[0])
+        self.table.horizontalScrollBar().setValue(position[1])
         if self._located_batch_id is None:
-            self._show_feedback("没有符合当前条件的批次。" if not table_data[1] else "")
+            filters = self.build_query_condition()
+            filtered = any(filters.get(k) is not None for k in ("batch_no", "execute_status", "feedback_timeout"))
+            empty = "没有符合当前条件的批次。" if filtered or filters["failed"] else "暂无任务，点击右上角「快速创建」添加任务。"
+            self._show_feedback("" if table_data[1] else empty)
             return
         if not self.current_page_records:
             self._focus_located_batch = False
             self._show_feedback(f"找不到批次 {self._located_batch_no}，它可能已删除或移到其他列表。", "warning")
             return
         self._show_feedback(f"已定位批次 {self._located_batch_no}")
-        self._highlight_located_row()
         if self._focus_located_batch and self.isVisible():
-            self.table.setCurrentCell(0, 2)
+            self.table.setCurrentCell(self._located_row(), 2)
             self.table.setFocus(Qt.OtherFocusReason)
+            target = self.current_page_records[self._located_row()]
+            if target.get("plan") and self.expanded.row < 0:
+                self._details(target)
         self._focus_located_batch = False
 
-    def _highlight_located_row(self):
-        color = QColor(desktop_theme().color(SELECTED))
-        for column in range(1, self.table.columnCount()):
-            item = self.table.item(0, column)
-            if item is not None:
-                item.setBackground(color)
-
-    def _recolor_rows(self):
-        status_column = next(i for i, header in enumerate(self._table_headers) if header.field_name == "execute_status")
-        status_text = self.get_field_mapping()["execute_status"]
-        for row, record in enumerate(self.current_page_records):
-            text = status_text.get(record.get("execute_status"))
-            label = self.table.cellWidget(row, status_column)
-            if text is not None and label is not None:
-                label.setText(text)
-        if self._located_batch_id is not None and self.current_page_records:
-            self._highlight_located_row()
-
-    def init_project_options(self):
-        records = self.project_dao.get_all()
-        return [(record.get("name"), record.get("id")) for record in records]
-
-# # 重写菜单创建方法，添加自定义选项
-# def create_context_menu(self):
-#     # 创建菜单
-#     menu = self.set_menu_style(QMenu(self))
-#     # 添加分隔符，区分原有选项和自定义选项
-#     # menu.addSeparator()
-#     # 添加自定义菜单选项
-#     self.force_stop_action = menu.addAction("强制停止")
-#     # self.config_task_nodes_action = menu.addAction("启用")
-#     return menu
-#
-# # 重写动作处理方法，处理自定义选项的逻辑
-# def handle_menu_action(self, action, row):
-#     # 处理子类自定义的菜单动作
-#     if action == self.force_stop_action:
-#         self.task_manager.force_stop_batch(row.get("id"))
+    def _located_row(self):
+        return next((i for i, row in enumerate(self.current_page_records) if row["id"] == self._located_batch_id), 0)

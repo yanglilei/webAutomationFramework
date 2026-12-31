@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from src.ui.widgets.crm_widgets import Elided, icon
 from src.ui.widgets.desktop_style import (
     ACCENT, CONTROLS, MUTED, SELECTED, TEXT, desktop_theme, navigation_icon, use_theme,
 )
@@ -23,8 +24,11 @@ SUBPAGES = {
 
 
 def _icon(key):
-    if key in ("logs", "settings", "local"):
-        return navigation_icon("batches" if key == "local" else key)
+    if key in ("logs", "settings"):
+        return navigation_icon(key)
+    if key in ("crm", "menu", "local", "components"):
+        return icon({"crm":"cloud", "menu":"panel", "local":"list", "components":"box"}[key],
+                    desktop_theme().color("#235fe2") if key == "crm" else "#485e80")
     pixmap = QPixmap(40, 40)
     pixmap.setDevicePixelRatio(2)
     pixmap.fill(Qt.transparent)
@@ -40,28 +44,15 @@ def _icon(key):
         for x in (3, 11):
             for y in (3, 11):
                 painter.drawRoundedRect(x, y, 6, 6, 1, 1)
-    elif key == "crm":
-        painter.drawRoundedRect(2, 3, 16, 11, 2, 2)
-        line(10, 14, 10, 17)
-        line(6, 17, 14, 17)
     elif key == "templates":
         painter.drawRoundedRect(2, 3, 6, 5, 1, 1)
         painter.drawRoundedRect(12, 12, 6, 5, 1, 1)
         line(5, 8, 5, 14)
         line(5, 14, 12, 14)
-    elif key == "components":
-        painter.drawEllipse(7, 2, 6, 6)
-        painter.drawRoundedRect(2, 13, 5, 5, 1, 1)
-        painter.drawRoundedRect(13, 13, 5, 5, 1, 1)
-        line(10, 8, 5, 13)
-        line(10, 8, 15, 13)
     elif key == "projects":
         painter.drawRoundedRect(2, 5, 16, 12, 2, 2)
         line(3, 8, 17, 8)
         line(4, 3, 9, 3)
-    elif key == "menu":
-        for y in (5, 10, 15):
-            line(3, y, 17, y)
     painter.end()
     return QIcon(pixmap)
 
@@ -76,16 +67,10 @@ class Sidebar(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 12, 10, 10)
         layout.setSpacing(4)
-        heading = QHBoxLayout()
-        self.brand = QLabel("小怪兽")
-        self.brand.setObjectName("brand")
-        heading.addWidget(self.brand, 1)
         self.toggle = QPushButton()
         self.toggle.setCheckable(True)
         self.toggle.setFixedSize(36, 34)
         self.toggle.toggled.connect(self.collapse)
-        heading.addWidget(self.toggle, 0, Qt.AlignCenter)
-        layout.addLayout(heading)
         self.buttons = {}
         self.labels = []
         self.group = QButtonGroup(self)
@@ -106,13 +91,29 @@ class Sidebar(QFrame):
                 self.buttons[key] = button
                 layout.addWidget(button)
         layout.addStretch()
+        self.terminal = QWidget()
+        footer = QHBoxLayout(self.terminal)
+        footer.setContentsMargins(4, 6, 0, 4)
+        screen = QLabel()
+        screen.setPixmap(icon("pc", "#235fe2").pixmap(16, 16))
+        screen.setStyleSheet("background:#edf2ff; padding:7px; border-radius:7px;")
+        footer.addWidget(screen)
+        info = QVBoxLayout()
+        info.setSpacing(3)
+        self.device = Elided("", "sidebarDevice")
+        self.device.setStyleSheet("font-weight:600; font-size:13px;")
+        info.addWidget(self.device)
+        platform = QLabel("本机 · Windows")
+        platform.setStyleSheet("color:#617591; font-size:12px;")
+        info.addWidget(platform)
+        footer.addLayout(info, 1)
+        layout.addWidget(self.terminal)
         use_theme(self, f"""
-            QLabel#brand {{ color: {TEXT}; font-size: 19px; font-weight: 600; padding-left: 9px; }}
             QLabel#groupTitle {{ color: {MUTED}; font-size: 12px; padding: 15px 0 4px 11px; }}
             QPushButton {{ color: {TEXT}; text-align: left; padding: 0 9px;
                 background: transparent; border-radius: 7px; border: 1px solid transparent; }}
             QPushButton:hover {{ background: #eef4fc; }}
-            QPushButton:checked {{ background: {SELECTED}; color: {ACCENT}; font-weight: 600; }}
+            QPushButton:checked {{ background: #edf2ff; color: #235fe2; font-weight: 600; }}
             QPushButton:focus {{ border-color: {ACCENT}; }}
             QPushButton[compact="true"] {{ text-align: center; padding: 0; }}
         """)
@@ -127,7 +128,7 @@ class Sidebar(QFrame):
             button.setIcon(_icon(key))
 
     def collapse(self, compact):
-        self.brand.setVisible(not compact)
+        self.terminal.setVisible(not compact)
         hint = "展开导航" if compact else "收起导航"
         self.toggle.setAccessibleName(hint)
         self.toggle.setToolTip(hint)
@@ -161,18 +162,32 @@ class SectionHeader(QWidget):
                 continue
             for key, title in choices:
                 button = QPushButton(title)
-                button.setProperty("mode", True)
+                if section == "local" and key == "quick":
+                    button.setText("＋  快速创建")
+                    button.setObjectName("localQuick")
+                    button.setProperty("role", "primary")
+                    button.setMinimumSize(108, 36)
+                elif section == "local" and key == "batches":
+                    button.setText("返回本地任务")
+                else:
+                    button.setProperty("mode", True)
                 button.setCheckable(True)
                 button.clicked.connect(lambda _, route=section, view=key: self.requested.emit(route, view))
                 self.buttons[section, key] = button
                 self.group.addButton(button)
                 layout.addWidget(button)
-        use_theme(self, CONTROLS)
+        use_theme(self, CONTROLS + """
+            QPushButton#localQuick:enabled { background: #235fe2; border-color: #235fe2; border-radius: 7px; }
+            QPushButton#localQuick:hover { background: #104c91; }
+        """)
 
     def select(self, section, view):
         self.setVisible(section not in ("home", "crm"))
         self.title.setText(TITLES[section])
         for (owner, key), button in self.buttons.items():
-            button.setVisible(section == owner)
+            visible = section == owner
+            if owner == "local":
+                visible = visible and key == ("batches" if view == "quick" else "quick")
+            button.setVisible(visible)
             if owner == section and key == view:
                 button.setChecked(True)

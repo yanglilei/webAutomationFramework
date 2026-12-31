@@ -158,25 +158,43 @@ class TaskManager(QObject):
             if release is not None and not release.is_released:
                 raise BusinessException(f"批次 {number} 已提交或仍占用资源")
 
-    def start_ids(self, batch_ids, *, remote_runs=None):
+    def start_ids(self, batch_ids, *, remote_runs=None, confirmed=None, retry_rows=None, recover=None, recovery_request=None):
         """所有界面共用入口，提交前锁定批次及快照。"""
-        from src.frame.services import snapshot_service
+        from src.frame.services import snapshot_service, batch_roster, local_schedule
         from src.frame.services.user_import_service import check_before_start
         ids = list(dict.fromkeys(batch_ids))
         if not ids:
             raise BusinessException("请选择批次")
         from src.frame.task_batch_executor import TaskBatchExecutor
 
+        if retry_rows is not None and (len(ids) != 1 or remote_runs):
+            raise BusinessException("每次只能重试一个本地批次")
+        if recover is not None and (remote_runs or retry_rows is not None or set(recover) != set(ids)):
+            raise BusinessException("请单独选择待恢复的批次")
         configs = []
+        tracked = []
         remote_runs = remote_runs or {}
         with self._registry_lock:
             database = getattr(next(iter(remote_runs.values()), None), "database", self.db)
             with database.task_batch_dao.get_db_connection(write=True) as conn:
+                if recover:
+                    for bid, action in recover.items():
+                        changed = conn.execute("""UPDATE tb_task_batch SET execute_status=0
+                            WHERE id=? AND action_id=? AND execute_status=1""", (bid, action))
+                        if not changed.rowcount:
+                            raise BusinessException("中断记录已经处理，请刷新")
                 for batch_id in ids:
                     row = conn.execute("SELECT * FROM tb_task_batch WHERE id=?", (batch_id,)).fetchone()
-                    if not row or row["execute_status"] != 0:
+                    if not row or row["execute_status"] != (2 if retry_rows is not None else 0):
                         raise BusinessException("请选择尚未提交的待运行批次")
                     batch = self.db.task_batch_dao._read_batch(row)
+                    batch["previous_status"] = batch["execute_status"]
+                    batch["previous_action"] = batch["action_id"]
+                    if recover:
+                        saved = local_schedule.recovery_record(conn, batch_id, recover[batch_id])
+                        batch["recovery"] = saved
+                        batch["previous_action"] = saved[0]["previous_action"]
+                        batch["previous_status"] = 2 if saved[0]["retry"] else 0
                     remote = remote_runs.get(batch["batch_no"])
                     if batch["batch_no"].startswith("CRM-") and remote is None:
                         raise BusinessException("CRM 批次由服务端调度，请勿手动重复启动")
@@ -193,7 +211,8 @@ class TaskManager(QObject):
                             raise BusinessException("CRM 模板版本或租约已变化")
                         if "login_interval" not in remote.assignment:
                             snapshot["task_tmpl"]["is_quit_browser_when_finished"] = True
-                    if batch["user_mode"] == 1:
+                    if batch["user_mode"] == 1 and retry_rows is None and not (
+                            recover and batch["user_info"].get("selected_rows")):
                         check_before_start(batch["user_info"], snapshot.get("user_range_signature"))
                     elif batch["user_mode"] == 2:
                         users = batch["user_info"]
@@ -214,14 +233,25 @@ class TaskManager(QObject):
                                     "remote_run": remote,
                                     "managed_worker": None if remote else self.managed_worker,
                                     **{k:snapshot[k] for k in ("task_tmpl","task_nodes","task_tmpl_config")}})
+                if not remote_runs:
+                    configs, tracked = batch_roster.prepare_start(conn, configs, confirmed, retry_rows)
+                    if recover and len(configs) != len(ids):
+                        raise BusinessException("部分批次已全部重复，请分开确认恢复")
+                    configs.sort(key=lambda c: (c["batch_info"]["priority"], c.get("ordinal", 0)))
+                    ids = [c["batch_info"]["id"] for c in configs]
                 action = conn.execute("INSERT INTO tb_action(batch_ids) VALUES (?)",
                                       (",".join(map(str, ids)),)).lastrowid
                 if database is not self.db:
                     action = -action
+                batch_roster.register(conn, action, tracked)
                 for config in configs:
                     batch = config["batch_info"]
                     batch["action_id"] = action
                     batch["execute_status"] = 1
+                    if not remote_runs:
+                        if recovery_request:
+                            config["recovery_request"] = recovery_request
+                        local_schedule.register(conn, config)
                     conn.execute("UPDATE tb_task_batch SET execute_status=1,action_id=? WHERE id=?", (action,batch["id"]))
             configs.sort(key=lambda c: c["batch_info"]["priority"])
             executor = None
@@ -243,13 +273,53 @@ class TaskManager(QObject):
                 self.is_running = bool(self._running_batches)
                 with database.task_batch_dao.get_db_connection(write=True) as conn:
                     conn.execute("UPDATE tb_task_batch SET execute_status=0,action_id=NULL WHERE action_id=?", (action,))
+                    batch_roster.rollback_start(conn, action, tracked)
+                    for config in configs:
+                        if "prior_dispatch" in config:
+                            local_schedule.rollback(conn, config)
                 raise
         return True
 
-    def free_resource(self, batch_nos: List[str]):
+    def schedule_command(self, number, action, command):
+        with self._registry_lock:
+            executor = self.task_batch_executors.get(action)
+            steps = getattr(executor, "dispatches", {})
+            step = steps.get(number)
+            if not step:
+                raise BusinessException("该批次已结束或已中断，请刷新")
+            with step.lock:
+                targets = [step]
+                if command in ("pause", "resume", "stop_group"):
+                    states = {"pause": ("queued",), "resume": ("paused",),
+                              "stop_group": ("queued", "paused", "running")}[command]
+                    targets = [s for s in steps.values() if s.group == step.group and s.state in states]
+                if not targets:
+                    raise BusinessException("没有符合条件的批次，请刷新")
+                for target in targets:
+                    op = command
+                    if op == "stop_group":
+                        op = "stop" if target.state == "running" else "cancel"
+                    target.change(op, executor.releases[target.number])
+
+    def schedule_messages(self):
+        with self._registry_lock:
+            return {n: s.message for ex in self.task_batch_executors.values()
+                    for n, s in getattr(ex, "dispatches", {}).items() if s.state in ("queued", "running")}
+
+    def retained_windows(self):
+        with self._registry_lock:
+            return {n: handle for n, handle in self._batch_releases.items()
+                    if not n.startswith("CRM-") and handle.waiting_for_close}
+
+    def free_resource(self, batch_nos: List[str], *, retained=None):
         """由界面的后台工作线程调用，一次投递所有请求后等待实际清理结果。"""
         with self._registry_lock:
             targets = list(dict.fromkeys(batch_nos or self._batch_releases))
+            if retained is not None:
+                # A confirmation dialog can outlive a batch. Never cancel a newer run.
+                waiting = self.retained_windows()
+                if not batch_nos or any(n not in waiting or waiting[n] is not retained.get(n) for n in targets):
+                    raise BusinessException("保留窗口已变化，请刷新后重试")
             for number in targets:
                 for run in self.managed_runs(number):
                     if not hasattr(run, "total") or run.counts()[0] < run.total:
@@ -293,6 +363,31 @@ class TaskManager(QObject):
         except Exception as e:
             raise BusinessException(str(e))
         return "重置状态成功！"
+
+    def replay_queue(self, number):
+        for executor in self._executors_snapshot():
+            queue = getattr(executor, "replay_queues", {}).get(number)
+            if queue is not None:
+                return queue
+        return None
+
+    def stop_local_account(self, batch_no, task_id):
+        """仅向本地原执行实例发出停止请求，拒绝过期的界面操作。"""
+        from src.frame.common.constants import ControlCommand
+        if not task_id or not batch_no or batch_no.startswith("CRM-"):
+            return False
+        for executor in self._executors_snapshot():
+            scheduler = executor.task_scheduler
+            with scheduler._lock:
+                task = scheduler.tasks.get(task_id)
+                if not task or task.batch_no != batch_no:
+                    continue
+                node = task._active_node
+                if node is None or not node.supports_command(ControlCommand.TERMINATE):
+                    return False
+                task.request_control(ControlCommand.TERMINATE, "本机停止单个账号")
+                return True
+        return False
 
     def stop_remote(self, batch_no):
         """Request cleanup without blocking the GUI or the agent network loop."""

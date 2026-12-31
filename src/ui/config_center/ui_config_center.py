@@ -1,4 +1,5 @@
 from typing import List
+from PyQt5.QtCore import pyqtSignal
 
 from PyQt5.QtWidgets import QVBoxLayout, QWidget
 
@@ -8,6 +9,7 @@ from src.ui.widgets.desktop_style import TABS, use_theme
 
 
 class ConfigCenterWidget(BaseTabWidget):
+    create_requested = pyqtSignal(int)
     def __init__(self):
         self.tab_quick_create = QuickCreatePage()
         self.tab_create_task = None
@@ -44,6 +46,7 @@ class ConfigCenterWidget(BaseTabWidget):
             from src.ui.config_center.ui_template_manager import TemplateManagerPage
 
             self.tab_create_task = TemplateManagerPage()
+            self.tab_create_task.create_requested.connect(self.create_requested)
             return self.tab_create_task
         if key == "nodes":
             from src.ui.config_center.ui_node import NodePage

@@ -31,6 +31,14 @@ def read_snapshot(batch_id):
         return snapshot_service.read(conn,row)
 
 
+# PyQt 全局信号对象依赖首次创建的应用，保持它存活到整个测试进程结束。
+def quick_app():
+    global _quick_app
+    from PyQt5.QtWidgets import QApplication
+    _quick_app = QApplication.instance() or QApplication(["quick-create-test", "-platform", "offscreen"])
+    return _quick_app
+
+
 def test_quick_create_filters_templates_and_submits_selected_template(setup):
     from PyQt5.QtCore import Qt
     from PyQt5.QtGui import QInputMethodEvent
@@ -50,7 +58,7 @@ def test_quick_create_filters_templates_and_submits_selected_template(setup):
         conn.executemany("INSERT INTO tb_user_preference (key, value) VALUES (?, ?)",
                          [(f"favorite:{favorite}", "1"), (f"recent:{recent}", "2026-12-21")])
 
-    app = QApplication.instance() or QApplication(["quick-create-test", "-platform", "offscreen"])
+    app = quick_app()
     if not isinstance(app, QApplication):
         pytest.skip("需要 QApplication 的独立图形测试进程")
 
@@ -58,6 +66,7 @@ def test_quick_create_filters_templates_and_submits_selected_template(setup):
             patch.object(QMessageBox, "warning") as warning:
         page = ui_quick_create.QuickCreatePage()
         try:
+            assert [page.scope.itemText(i) for i in range(page.scope.count())] == ["仅本次生效", "保存到模板"]
             page.show()
             page.activateWindow()
             assert QTest.qWaitForWindowActive(page)
@@ -79,7 +88,7 @@ def test_quick_create_filters_templates_and_submits_selected_template(setup):
             QTest.keyClicks(combo._search, "missing")
             assert combo._no_results.isVisible()
             QTest.keyClick(combo._search, Qt.Key_Return)
-            assert page.template_id == favorite
+            assert page.template_id is None
             QTest.keyClick(combo._search, Qt.Key_Escape)
             assert not combo._popup.isVisible()
             wait_for_focus(combo)
@@ -139,7 +148,7 @@ def test_quick_create_revalidates_excel_and_ignores_old_results(setup, tmp_path)
     path = tmp_path / "名单.xlsx"
     workbook.save(path)
     workbook.close()
-    app = QApplication.instance() or QApplication(["quick-create-test", "-platform", "offscreen"])
+    app = quick_app()
     if not isinstance(app, QApplication):
         pytest.skip("需要 QApplication 的独立图形测试进程")
 
@@ -158,6 +167,12 @@ def test_quick_create_revalidates_excel_and_ignores_old_results(setup, tmp_path)
         try:
             page.path.setText(str(path))
             wait_until(lambda: page.review is not None)
+            assert page.review.count == 0
+            assert not page.cells["start"].text() and not page.cells["end"].text()
+            assert not page.queue.isEnabled() and not page.run.isEnabled()
+            page.cells["start"].setText("2")
+            page.cells["end"].setText("3")
+            wait_until(lambda: page.review is not None)
             assert page.review.count == 2
             assert page.review.info["username_start_cell"] == "A2"
             assert page.preview.isVisible()
@@ -165,13 +180,17 @@ def test_quick_create_revalidates_excel_and_ignores_old_results(setup, tmp_path)
             assert page.run.isEnabled()
             assert page.wide_layout
 
-            page.cells["password_end_cell"].setText("B2")
+            page.cells["end"].setText("1")
             assert page.review is None
             assert not page.run.isEnabled()
             wait_until(lambda: page.review is not None)
-            assert "行范围相同" in page.error_details.toPlainText()
+            assert "结束行不能小于起始行" in page.error_details.toPlainText()
 
             page.sheet.setCurrentText("无标题")
+            wait_until(lambda: page.review is not None)
+            assert page.review.count == 0 and not page.cells["start"].text()
+            page.cells["start"].setText("1")
+            page.cells["end"].setText("1")
             wait_until(lambda: page.review is not None)
             assert page.review.count == 1
             assert "当前使用 A、B 列" in page.file_info.text()
@@ -211,7 +230,7 @@ def test_quick_create_preserves_batch_when_start_fails(setup):
     from PyQt5.QtWidgets import QApplication
     from src.ui.config_center import ui_quick_create
 
-    app = QApplication.instance() or QApplication(["quick-create-test", "-platform", "offscreen"])
+    app = quick_app()
     if not isinstance(app, QApplication):
         pytest.skip("需要 QApplication 的独立图形测试进程")
     manager = Mock()

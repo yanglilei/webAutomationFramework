@@ -85,8 +85,21 @@ CREATE INDEX IF NOT EXISTS idx_tb_task_batch_status ON tb_task_batch(execute_sta
         """首页只读最近五批，避免载入用户信息、参数和快照。"""
         with self.get_db_connection() as conn:
             rows = conn.execute("""
-                SELECT id, batch_no, task_tmpl_name, execute_status, total_user, success_user, fail_user
-                FROM tb_task_batch ORDER BY id DESC LIMIT 5
+                SELECT b.id,b.batch_no,b.task_tmpl_name,b.execute_status,b.total_user,b.success_user,b.fail_user,
+                       d.state dispatch_state,
+                       json_object('source',json_extract(r.plan,'$.source')) roster_plan,r.ordinal,
+                       json_extract(r.members,'$[0][0]') first_member,
+                       json_extract(r.members,'$[#-1][0]') last_member,
+                       (SELECT COUNT(*) FROM tb_local_dispatch q JOIN tb_task_batch t ON q.batch_id=t.id
+                        WHERE q.state IN ('confirm','review') AND t.execute_status=1) attention_count,
+                       (SELECT COUNT(*) FROM tb_local_roster siblings WHERE siblings.group_no=r.group_no) batch_count,
+                       datetime(b.create_time,'localtime') created_local
+                FROM tb_task_batch b LEFT JOIN tb_local_dispatch d
+                    ON d.batch_id=b.id AND d.action_id=COALESCE(b.action_id,0)
+                LEFT JOIN tb_local_roster r ON r.batch_id=b.id
+                ORDER BY b.create_time DESC,
+                         COALESCE((SELECT MIN(s.batch_id) FROM tb_local_roster s WHERE s.group_no=r.group_no),b.id) DESC,
+                         r.ordinal LIMIT 5
             """)
             return [dict(row) for row in rows]
 
@@ -226,6 +239,12 @@ CREATE INDEX IF NOT EXISTS idx_tb_task_batch_status ON tb_task_batch(execute_sta
         sql = """UPDATE tb_task_batch SET execute_status = ?, update_time = datetime('now', 'localtime') WHERE batch_no = ?"""
         with self.get_db_connection() as conn:
             conn.execute(sql, (execute_status, batch_no))
+            if execute_status in (2, 3):
+                conn.execute("""UPDATE tb_local_dispatch SET updated_at=CURRENT_TIMESTAMP,
+                    state=CASE WHEN ?=2 THEN 'done' WHEN first_dispatch IS NULL THEN 'cancelled' ELSE 'stopped' END
+                    WHERE batch_id=(SELECT id FROM tb_task_batch WHERE batch_no=?)
+                      AND action_id=(SELECT action_id FROM tb_task_batch WHERE batch_no=?)""",
+                             (execute_status, batch_no, batch_no))
 
     def update_action_id(self, batch_ids: List[int], action_id: int):
         """更新任务批次的动作ID"""
@@ -333,6 +352,66 @@ CREATE INDEX IF NOT EXISTS idx_tb_task_batch_status ON tb_task_batch(execute_sta
             rows = conn.execute(sql, params).fetchall()
         return [self.dict_from_row(row) for row in rows]
 
+    def local_page(self, condition, page, size):
+        """按创建组分页，状态筛选仅返回匹配的批次。旧记录按单批展示。"""
+        filters = ["1=1"]
+        params = []
+        for key in ("run_mode", "execute_status"):
+            if condition.get(key) not in (None, ""):
+                filters.append("b." + key + "=?")
+                params.append(condition[key])
+        if condition.get("batch_id") is not None:
+            filters.append("(b.id=? OR r.group_no=(SELECT group_no FROM tb_local_roster WHERE batch_id=?))")
+            params.extend([condition["batch_id"]]*2)
+        if condition.get("project_name"):
+            filters.append("b.project_name LIKE ?")
+            params.append("%" + condition["project_name"].strip() + "%")
+        if condition.get("batch_no"):
+            term = "%" + condition["batch_no"].strip() + "%"
+            filters.append("""(b.batch_no LIKE ? OR b.task_tmpl_name LIKE ? OR r.group_no LIKE ?
+                            OR r.plan LIKE ? OR b.project_name LIKE ?)""")
+            params.extend([term]*5)
+        if condition.get("failed"):
+            filters.append("b.fail_user>0")
+        if condition.get("feedback_timeout"):
+            from src.frame.services.local_feedback import ELAPSED_SQL, load_timeout_minutes
+            filters.append(f"""b.execute_status=1 AND EXISTS(SELECT 1 FROM tb_latest_feedback r
+                WHERE r.batch_no=b.batch_no AND r.action_id=b.action_id AND ({ELAPSED_SQL})>=?)""")
+            with self.get_db_connection() as conn:
+                params.append(load_timeout_minutes(conn))
+        if condition.get("dispatch_state"):
+            filters.append("""EXISTS(SELECT 1 FROM tb_local_dispatch s WHERE s.batch_id=b.id
+                                  AND s.action_id=COALESCE(b.action_id,0) AND s.state=?)""")
+            params.append(condition["dispatch_state"])
+        query = """WITH matches AS (
+            SELECT b.id, b.create_time, COALESCE(r.group_no, b.id) AS group_key
+            FROM tb_task_batch b LEFT JOIN tb_local_roster r ON r.batch_id=b.id WHERE """ + " AND ".join(filters) + """
+        ), groups_page AS (
+            SELECT group_key, MIN(id) first_id, MIN(create_time) created FROM matches GROUP BY group_key
+        ) """
+        with self.get_db_connection() as conn:
+            conn.execute("BEGIN")
+            total = conn.execute(query + "SELECT COUNT(*) FROM groups_page", params).fetchone()[0]
+            rows = conn.execute(query + """, visible AS (
+                SELECT * FROM groups_page ORDER BY created DESC, first_id DESC LIMIT ? OFFSET ?
+            )
+            SELECT b.id,b.batch_no,b.task_tmpl_name,b.project_name,b.project_id,b.task_tmpl_id,
+                b.business_type,b.run_mode,b.user_mode,b.priority,b.create_time,b.queue_time,b.action_id,
+                b.execute_status,b.total_user,b.success_user,b.fail_user,b.remark,
+                CASE WHEN s.batch_id IS NULL THEN '旧版配置' ELSE '配置快照' END config_status,
+                r.group_no,r.ordinal,r.plan,r.members,r.skipped,
+                (SELECT COUNT(*) FROM tb_local_roster g WHERE g.group_no=r.group_no) group_size,
+                (SELECT MIN(batch_id) FROM tb_local_roster g WHERE g.group_no=r.group_no) group_id,
+                d.state dispatch_state,d.interrupted_at,d.first_dispatch,d.action_id dispatch_action,
+                (SELECT COUNT(DISTINCT action_id) FROM tb_local_attempt a WHERE a.batch_id=b.id) rounds
+            FROM visible v JOIN matches m ON v.group_key=m.group_key
+            JOIN tb_task_batch b ON b.id=m.id LEFT JOIN tb_local_roster r ON r.batch_id=b.id
+            LEFT JOIN tb_batch_config_snapshot s ON s.batch_id=b.id
+            LEFT JOIN tb_local_dispatch d ON d.batch_id=b.id AND d.action_id=COALESCE(b.action_id,0)
+            ORDER BY v.created DESC, v.first_id DESC, r.ordinal""",
+                [*params, size, (max(1, page)-1)*size]).fetchall()
+            return [dict(row) for row in rows], total
+
     def get_page_data(self,
                       page_num: int = 1,
                       page_size: int = 10,
@@ -380,6 +459,11 @@ CREATE INDEX IF NOT EXISTS idx_tb_task_batch_status ON tb_task_batch(execute_sta
             if conn.execute(f"SELECT 1 FROM tb_task_batch WHERE execute_status=1 AND id IN ({batch_ids_placeholders})",
                             batch_ids).fetchone():
                 raise BusinessException("已提交或运行中的批次不可删除")
+            if conn.execute(f"""SELECT 1 FROM tb_local_roster r JOIN tb_task_batch b ON b.id=r.batch_id
+                WHERE r.group_no IN (SELECT group_no FROM tb_local_roster WHERE batch_id IN ({batch_ids_placeholders}))
+                AND (b.execute_status<>0 OR b.action_id IS NOT NULL OR b.id NOT IN ({batch_ids_placeholders}))""",
+                [*batch_ids, *batch_ids]).fetchone():
+                raise BusinessException("请仅勾选整组未启动的待运行任务，已执行的历史不可删除")
             sql = """DELETE FROM tb_task_batch WHERE id IN (%s)""" % batch_ids_placeholders
             conn.execute(sql, batch_ids)
 
@@ -387,6 +471,12 @@ CREATE INDEX IF NOT EXISTS idx_tb_task_batch_status ON tb_task_batch(execute_sta
         # 重置状态
         with self.get_db_connection(write=True) as conn:
             batch_nos_placeholders = ','.join(['?'] * len(batch_nos))
+            if conn.execute(f"""SELECT 1 FROM tb_local_roster r JOIN tb_task_batch b ON b.id=r.batch_id
+                    WHERE b.batch_no IN ({batch_nos_placeholders})""", batch_nos).fetchone():
+                raise BusinessException("为保留原表行号和历史，请使用失败重试或复制创建")
+            if conn.execute(f"""SELECT 1 FROM tb_task_batch b JOIN tb_local_dispatch d ON b.id=d.batch_id
+                    WHERE b.execute_status=1 AND b.batch_no IN ({batch_nos_placeholders})""", batch_nos).fetchone():
+                raise BusinessException("请通过调度与恢复处理排队或中断的批次")
             if not allow_orphan and conn.execute(f"SELECT 1 FROM tb_task_batch WHERE execute_status=1 AND batch_no IN ({batch_nos_placeholders})", batch_nos).fetchone():
                 raise BusinessException("运行中的批次不可重置")
             sql = """UPDATE tb_task_batch SET execute_status=0, action_id=NULL, total_user=0, success_user=0, fail_user=0, update_time=datetime('now', 'localtime') WHERE batch_no IN (%s)""" % batch_nos_placeholders

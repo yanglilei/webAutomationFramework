@@ -1,4 +1,5 @@
 import asyncio
+import time
 import json
 from contextlib import AsyncExitStack
 from typing import Tuple, List, Any, Optional, Dict
@@ -39,7 +40,10 @@ class TaskBatchExecutor(QThread):
         self.action_id = task_batches_config[0].get("batch_info").get("action_id")  # 动作ID，每次执行唯一
         self.task_scheduler = TaskScheduler(logger)  # 任务调度器
         self.db = getattr(task_batches_config[0].get("remote_run"), "database", db)  # 数据库管理器
+        from src.frame.services.local_schedule import attach
+        self.dispatches = attach(task_batches_config, self.db)
         self._writers = {}
+        self.replay_queues = {}
         self._unfinished_batches = set(self.batch_nos)
         self.releases = {number: BatchRelease() for number in self.batch_nos}
         self.web_driver_manager_holder: Dict[str, WebDriverManager] = {}
@@ -76,8 +80,15 @@ class TaskBatchExecutor(QThread):
             except Exception:
                 self.logger.exception(f"批次 {number} 执行异常")
 
+            step = self.dispatches.get(number)
+            if step:
+                step.finish(status)
             try:
-                self.db.task_batch_dao.update_status(number, status)
+                if config.get("roster_rows") and status == 0:
+                    from src.frame.services.batch_roster import cancel_unstarted
+                    cancel_unstarted(self.db, config)
+                else:
+                    self.db.task_batch_dao.update_status(number, status)
             except Exception:
                 self.logger.exception(f"批次 {number} 状态更新失败")
 
@@ -136,7 +147,9 @@ class TaskBatchExecutor(QThread):
             self._writers.pop(config["batch_info"]["batch_no"], None)
 
     async def _run_batch(self, config, execution_slot, slot_owner):
-        await slot_owner.enter_async_context(execution_slot)
+        step = config.get("dispatch")
+        if not config.get("group_no"):
+            await slot_owner.enter_async_context(execution_slot)
         info = config["batch_info"]
         number = info["batch_no"]
         manager = WebDriverManager(self.logger)
@@ -152,45 +165,104 @@ class TaskBatchExecutor(QThread):
             users = remote.manager.get_users()
             calls = [(self.execute_single_user_task, (remote.manager, users[0], config, self.logger))]
             self.db.task_batch_dao.update_by_batch_no(number, {"total_user": 1, "execute_status": 1})
-        elif info["user_mode"] in (1, 2):
-            expected = config.get("user_range_signature")
-            if info["user_mode"] == 1 and expected:
-                check_before_start(info["user_info"], expected)
-            users, user_manager = self._format_user_info(info["user_mode"], info.get("user_info", {}))
-            if info["user_mode"] == 1 and expected and account_digest(u[0] for u in users) != expected:
-                raise UserDataChanged("Excel 用户范围已变化，请重新确认批次")
-            calls = [(self.execute_single_user_task, (user_manager, user, config, self.logger))
-                     for user in users if user]
-            self.db.task_batch_dao.update_by_batch_no(number, {"total_user": len(calls), "execute_status": 1})
         else:
-            calls = [(self.execute_no_user_task, (config, self.logger))]
-            self.db.task_batch_dao.update_status(number, 1)
+            # 预留时不持有浏览器。凑齐后重读原表，防止排队期间名单变化。
+            accounts = list(config.get("roster_rows", {}))
+            if not accounts and info["user_mode"] == 2:
+                accounts = [u["username"] for u in info["user_info"]]
+            if not info["user_mode"]:
+                accounts = [None]
+            while True:
+                if step and accounts:
+                    await step.acquire(accounts)
+                if info["user_mode"] in (1, 2):
+                    expected = config.get("user_range_signature")
+                    if info["user_mode"] == 1 and expected:
+                        check_before_start(info["user_info"], expected)
+                    users, user_manager = self._format_user_info(info["user_mode"], info["user_info"])
+                    if info["user_mode"] == 1 and expected and account_digest(u[0] for u in users) != expected:
+                        raise UserDataChanged("Excel 用户范围已变化，请重新确认批次")
+                    if step and not accounts:
+                        accounts = [u[0] for u in users]
+                        if not accounts:
+                            raise UserDataChanged("没有有效账号")
+                        continue
+                    calls = [(self.execute_single_user_task, (user_manager, user, config, self.logger))
+                             for user in users if user]
+                else:
+                    calls = [(self.execute_no_user_task, (config, self.logger))]
+                if not step or step.begin():
+                    break
+            if not info["user_mode"]:
+                self.db.task_batch_dao.update_status(number, 1)
+            elif not config.get("roster_rows"):
+                self.db.task_batch_dao.update_by_batch_no(number, {"total_user": len(calls), "execute_status": 1})
 
-        async def run_user(func, args):
-            if remote:
-                await remote.gate()
-            account = args[1][0] if len(args) == 4 else None
-            auto_close = config["task_tmpl"].get("is_quit_browser_when_finished", True)
-            ticket = resource_pool.reserve(number, account, bool(remote))
-            try:
-                while not ticket:
-                    if remote or not auto_close:
-                        raise RuntimeError("账号或浏览器容量被占用，请释放后重试")
-                    await asyncio.sleep(.3)
-                    ticket = resource_pool.reserve(number, account, False)
-                username, success = await func(*args)
-            except Exception:
-                if ticket and auto_close:
-                    resource_pool.release(ticket)
-                self.db.task_batch_dao.add_one_fail_user(number)
-                raise
-            if success:
+        def record_result(account, success):
+            if config.get("roster_rows"):
+                from src.frame.services.batch_roster import finish_row
+                row = config["roster_rows"][account]
+                finish_row(self.db, info, row, success, config.get("task_ids", {}).get(row),
+                           stopped=account in config.get("stopped_accounts", set()))
+            elif success:
                 self.db.task_batch_dao.add_one_success_user(number)
             else:
                 self.db.task_batch_dao.add_one_fail_user(number)
+
+        launch_lock = asyncio.Lock()
+
+        async def run_user(func, args, ticket=None):
+            if remote:
+                await remote.gate()
+            qt_logger.set_batch(number, info.get("action_id", ""), getattr(remote, "diagnostic_scope", ""))
+            account = args[1][0] if len(args) == 4 else None
+            auto_close = config["task_tmpl"].get("is_quit_browser_when_finished", True)
+            try:
+                if step and not ticket:
+                    # A live reduction can suspend a batch between two logins.
+                    # Resume in the original order and never burst after the wait.
+                    async with launch_lock:
+                        while not ticket:
+                            delay = (step.last_login or 0) - time.monotonic()
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            ticket = resource_pool.reserve(number, account, False)
+                            if not ticket:
+                                step.message = ("等待设备名额释放" if auto_close else
+                                                "等待名额，保留的浏览器仍占名额，可调高设备容量")
+                                await asyncio.sleep(.2)
+                else:
+                    ticket = ticket or resource_pool.reserve(number, account, bool(remote))
+                while not ticket:
+                    if remote:
+                        if not remote.allowed():
+                            raise asyncio.CancelledError()
+                        await remote.gate()
+                    elif not auto_close:
+                        raise RuntimeError("账号或浏览器容量被占用，请释放后重试")
+                    await asyncio.sleep(.2)
+                    ticket = resource_pool.reserve(number, account, bool(remote))
+                if step:
+                    step.last_login = time.monotonic() + self.get_login_interval(config)
+                username, success = await func(*args)
+            except Exception:
+                if step:
+                    step.entered(account, failed=True)
+                if ticket and (auto_close or account not in manager.user_driver_map):
+                    resource_pool.release(ticket)
+                record_result(account, False)
+                raise
+            if step:
+                step.entered(account, failed=not success)
+            record_result(account, success)
             if remote:
                 remote.user_success = success
-            if auto_close:
+            stopped = account in config.get("stopped_accounts", set())
+            if stopped:
+                config["stopped_accounts"].discard(account)
+            if step and (account in step.failed or stopped) and username not in manager.user_driver_map:
+                resource_pool.release(ticket)
+            elif auto_close or (step and account in step.failed) or stopped:
                 try:
                     await self.web_driver_manager_holder[number].remove_user_driver(number, username)
                     resource_pool.release(ticket)
@@ -200,11 +272,33 @@ class TaskBatchExecutor(QThread):
                     raise
 
         scheduler = CoroutineScheduler(number)
-        await scheduler.add_tasks_with_interval(
+        original = scheduler.add_tasks_with_interval(
             [(run_user, (func, args), {}) for func, args in calls],
             interval=self.get_login_interval(config),
             callback=self._log_task_error,
         )
+
+        if not step or remote or not config.get("roster_rows"):
+            await original
+            return
+
+        from src.frame.services.account_replay import ReplayQueue
+        accounts = {row: name for name, row in config["roster_rows"].items()}
+
+        def prepare(row, account):
+            # Read credentials from the selected row, never cache a password for replay.
+            selected = dict(info["user_info"], selected_rows=[row])
+            people, users = self._format_user_info(1, selected)
+            if len(people) != 1 or people[0][0] != account:
+                raise UserDataChanged("账号与原表不符")
+            return self.execute_single_user_task, (users, people[0], config, self.logger)
+
+        queue = self.replay_queues[number] = ReplayQueue()
+        try:
+            await queue.supervise(original, database=self.db, batch=info, accounts=accounts,
+                                  dispatch=step, prepare=prepare, execute=run_user, logger=self.logger)
+        finally:
+            self.replay_queues.pop(number, None)
 
     def _log_task_error(self, task_id, status, result, exc, args, kwargs):
         if status == "failed":
@@ -237,12 +331,18 @@ class TaskBatchExecutor(QThread):
             driver = await self._create_driver(username, batch_no, DriverConfigFormatter.format(global_config))
             # 创建任务
             task = Task(driver, user_config, task_batch_config, logger, user_manager)
+            if task_batch_config.get("roster_rows"):
+                row = task_batch_config["roster_rows"][username]
+                task_batch_config.setdefault("task_ids", {})[row] = task.task_uuid
             # 提交任务
             info = task_batch_config["batch_info"]
             writer = self._writers.get(info["batch_no"])
             if writer:
                 label = "无账号任务" if info.get("user_mode") == 0 else basic.mask_username(username)
-                writer.start(task, info, label)
+                writer.start(task, info, label, task_batch_config.get("roster_rows", {}).get(username))
+            if task_batch_config.get("dispatch"):
+                task.on_local_entry = lambda: task_batch_config["dispatch"].entered(username)
+            qt_logger.task_context.set(task.task_uuid)
             self.task_scheduler.submit_task(task)
             # 启动任务
             remote = task_batch_config.get("remote_run")
@@ -258,6 +358,8 @@ class TaskBatchExecutor(QThread):
             record = getattr(task, "feedback_record", None)
             if record:
                 stopped = asyncio.current_task().cancelling() or getattr(task, "_stop_requested", False)
+                if stopped and task_batch_config.get("roster_rows"):
+                    task_batch_config.setdefault("stopped_accounts", set()).add(username)
                 record.finish("已停止" if stopped else "执行成功" if task_success else "执行失败")
             # 移除任务
             self.task_scheduler.remove_task(task)
@@ -284,7 +386,10 @@ class TaskBatchExecutor(QThread):
             writer = self._writers.get(info["batch_no"])
             if writer:
                 label = "无账号任务" if info.get("user_mode") == 0 else basic.mask_username(username)
-                writer.start(task, info, label)
+                writer.start(task, info, label, task_batch_config.get("roster_rows", {}).get(username))
+            if task_batch_config.get("dispatch"):
+                task.on_local_entry = lambda: task_batch_config["dispatch"].entered(None)
+            qt_logger.task_context.set(task.task_uuid)
             self.task_scheduler.submit_task(task)
             task_success = await self.task_scheduler.start_task(task.task_uuid)
         except Exception as e:
@@ -293,6 +398,8 @@ class TaskBatchExecutor(QThread):
             record = getattr(task, "feedback_record", None)
             if record:
                 stopped = asyncio.current_task().cancelling() or getattr(task, "_stop_requested", False)
+                if stopped and task_batch_config.get("roster_rows"):
+                    task_batch_config.setdefault("stopped_accounts", set()).add(username)
                 record.finish("已停止" if stopped else "执行成功" if task_success else "执行失败")
             # 移除任务
             self.task_scheduler.remove_task(task)

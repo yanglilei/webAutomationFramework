@@ -30,7 +30,11 @@ class TaskScheduler:
         if task_uuid not in self.tasks:
             self.logger.info(f"[调度器] 启动失败，任务不存在：{task_uuid}")
             return False
-        return await self.tasks[task_uuid].run()
+        task = self.tasks[task_uuid]
+        on_entry = getattr(task, "on_local_entry", None)
+        if on_entry:
+            on_entry()
+        return await task.run()
 
     def remove_task(self, task: Task):
         if not task:

@@ -11,9 +11,11 @@ from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboB
     QPlainTextEdit, QPushButton, QStyle, QTableView, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget)
 
+from src.frame.common.exceptions import BusinessException
 from src.frame.base.ui.management_table import (
     MANAGEMENT_TABLE_STYLE, ManagementTable, TablePagination, add_filter_buttons, next_table_sort, page_count, show_table_sort,
 )
+from src.frame.dao.db_manager import db
 from src.frame.services import component_library as library, template_package as wire
 from src.frame.services.batch_service import BATCH_STATUS_LABELS
 from src.ui.widgets.desktop_style import ACCENT, CONTROLS, SELECTED, desktop_theme, use_theme
@@ -53,6 +55,7 @@ class VersionDialog(QDialog):
         self.setWindowTitle("登记组件版本")
         self.resize(950, 575)
         self.info, self.path = info, path
+        self.allow_create_node = bool(info.get("allow_create_node"))
         spec = info.get("definition") or {}
         self.name = QLineEdit(info["name"])
         self.code = QLineEdit(spec.get("code", re.sub("[^A-Za-z0-9_]", "_", info["name"])))
@@ -111,7 +114,13 @@ class VersionDialog(QDialog):
                 self.add_field(field)
         layout.addWidget(QLabel("默认值留空表示未设置。开关填 true 或 false，数组和对象用 JSON。登记时保留原始开发文件。"))
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.save)
+        buttons.button(QDialogButtonBox.Save).setText("仅登记组件" if self.allow_create_node else "登记新版")
+        buttons.button(QDialogButtonBox.Save).clicked.connect(self.save)
+        self.create_node_button = None
+        if self.allow_create_node:
+            self.create_node_button = buttons.addButton("登记并创建节点", QDialogButtonBox.AcceptRole)
+            self.create_node_button.setProperty("role", "primary")
+            self.create_node_button.clicked.connect(self.save_and_create_node)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
@@ -167,28 +176,59 @@ class VersionDialog(QDialog):
             result.append(field)
         return result
 
-    def save(self):
+    def _build_spec(self):
+        kind = self.kind.currentData()
+        fields = self.fields()
+        if kind == "login":
+            login_url = self.login_url.text().strip()
+            if login_url:
+                index, field = self.login_field or (len(fields), dict(key="login_url", label="登录地址", kind="text"))
+                fields.insert(index, dict(field, default=login_url))
+        spec = dict(code=self.code.text().strip(), version=self.version.text().strip(), kind=kind,
+                    description=self.description.text(), change=self.change.text(), fields=fields)
+        if not self.path and "feedback" in (self.info.get("definition") or {}):
+            spec["feedback"] = self.info["definition"]["feedback"]
+        local_rules = (self.info.get("definition") or {}).get("local_rules")
+        if local_rules:
+            spec["local_rules"] = local_rules
+        pins = [s.strip() for s in self.pins.toPlainText().splitlines() if s.strip()]
+        return spec, pins, local_rules
+
+    def save_and_create_node(self):
+        self.save(create_node=True)
+
+    def _create_node(self, spec):
+        version = next((row for row in library.versions(spec["code"])
+                        if row["code"] == spec["code"] and row["version"] == spec["version"]), None)
+        if version is None:
+            raise ValueError("找不到刚保存的组件版本")
+        node_name = self.name.text().strip()
+        db.node_dao.add_one({
+            "name": node_name,
+            "component_path": version["component_path"],
+            "type": spec["kind"],
+            "description": spec.get("description", ""),
+        }, require_archive=True)
+        return node_name
+
+    def save(self, create_node=False):
         try:
-            kind = self.kind.currentData()
-            fields = self.fields()
-            if kind == "login":
-                login_url = self.login_url.text().strip()
-                if login_url:
-                    index, field = self.login_field or (len(fields), dict(key="login_url", label="登录地址", kind="text"))
-                    fields.insert(index, dict(field, default=login_url))
-            spec = dict(code=self.code.text().strip(), version=self.version.text().strip(), kind=kind,
-                        description=self.description.text(), change=self.change.text(), fields=fields)
-            if not self.path and "feedback" in (self.info.get("definition") or {}):
-                spec["feedback"] = self.info["definition"]["feedback"]
-            local_rules = (self.info.get("definition") or {}).get("local_rules")
-            if local_rules:
-                spec["local_rules"] = local_rules
-            pins = [s.strip() for s in self.pins.toPlainText().splitlines() if s.strip()]
+            spec, pins, local_rules = self._build_spec()
             library.register(self.name.text().strip(), self.info["source"].encode(), pins, spec, self.path,
                              local=bool(local_rules))
+            if create_node:
+                try:
+                    node_name = self._create_node(spec)
+                except (BusinessException, OSError, ValueError, RecursionError, sqlite3.Error) as exc:
+                    QMessageBox.warning(self, "节点创建失败",
+                                        f"组件版本已登记，但节点创建失败：{exc}\n请到节点列表补建。")
+                    self.accept()
+                    return
+                QMessageBox.information(self, "登记完成", f"组件版本已登记，并创建节点「{node_name}」。")
             self.accept()
-        except (OSError, ValueError, RecursionError, sqlite3.Error) as exc:
-            QMessageBox.warning(self, "登记失败", str(exc))
+        except (BusinessException, OSError, ValueError, RecursionError, sqlite3.Error) as exc:
+            title = "登记或创建节点失败" if create_node else "登记失败"
+            QMessageBox.warning(self, title, str(exc))
 
 
 class ComponentInfoDialog(QDialog):
@@ -465,6 +505,8 @@ class ComponentTable(ManagementTable):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        # Keep reference counts and fixed actions on screen in compact windows.
+        self._compact_columns()
         self._fit_name()
         if hasattr(self, "action_layout"):
             # 给左表的水平滚动条留空，确保滚到末尾时两侧仍逐行对齐。
@@ -473,6 +515,10 @@ class ComponentTable(ManagementTable):
             if self.action_layout.contentsMargins().bottom() != gap:
                 self.action_layout.setContentsMargins(0, 0, 0, gap)
                 self.action_layout.activate()
+
+    def _compact_columns(self):
+        if self.columnCount() >= 10:
+            self.setColumnHidden(2, self.width() < 710 and self.isColumnHidden(5))
 
     def _fit_name(self):
         if not self._auto_width or self._fitting:
@@ -570,12 +616,20 @@ class ComponentPage(QWidget):
 
     def create_table(self):
         table = ComponentTable()
-        table.set_columns(["", "组件名称 / 变更说明", "组件编号", "版本", "类型", "源码状态", "节点", "模板", "批次引用", "操作"])
+        table.set_columns(["", "组件名称 / 变更说明", "组件编号", "版本", "版本数 / 类型", "源码状态", "节点", "模板", "批次引用", "操作"])
         table.horizontalHeaderItem(8).setToolTip("使用该版本的批次数，同一批次只计一次。点击非零数字查看明细。")
         header = table.horizontalHeader()
         header.sectionClicked.connect(self.sort_versions)
         for column, width in ((2, 145), (3, 85), (4, 85), (5, 93), (6, 52), (7, 52), (8, 96)):
             table.setColumnWidth(column, width)
+        table.setShowGrid(False)
+        table.setColumnWidth(2, 96)
+        table.setColumnHidden(5, True)
+        table.setColumnWidth(3, 68)
+        table.setColumnWidth(4, 98)
+        table.setColumnWidth(6, 42)
+        table.setColumnWidth(7, 42)
+        table.setColumnWidth(8, 72)
         table.setup_name_width()
         table.select_page.setAccessibleName("全选本页已展开的可删除版本")
         table.select_page.setToolTip("勾选或取消勾选本页已展开的可删除版本")
@@ -670,24 +724,32 @@ class ComponentPage(QWidget):
             return
         key = self.version_at(index)["component_id"]
         self.expanded.symmetric_difference_update({key})
+        self.table.setColumnHidden(5, not self.expanded)
+        self.table._compact_columns()
         self.show_page(self.page_number, keep_position=True)
         self.table.setCurrentCell(index, 1)
 
     def render_group(self, index, row):
         key = row["component_id"]
-        icon = QStyle.SP_ArrowDown if key in self.expanded else QStyle.SP_ArrowRight
-        self.table.setSpan(index, 4, 1, 5)
+        from src.ui.widgets.desktop_style import navigation_icon
+        icon = navigation_icon("collapse" if key in self.expanded else "expand")
+        self.table.setSpan(index, 4, 1, 2)
         count_label = "匹配" if any(self.applied_filters) else "共"
         for col, text in enumerate((row["component_name"], row["code"], "V" + row["version"],
-                                    f"{count_label} {len(self.groups[key])} 个版本"), 1):
+                                    f"{count_label} {len(self.groups[key])} 个版本", "", str(row["nodes"]), str(row["templates"]),
+                                    str(row["batches"])), 1):
             item = QTableWidgetItem(text)
             item.setToolTip(text)
             if col == 1:
-                item.setIcon(self.style().standardIcon(icon))
+                item.setIcon(icon)
+                item.setData(Qt.AccessibleDescriptionRole, component_kind_label(row))
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
-                item.setToolTip(text + "\n" + row["component_description"])
+                item.setToolTip(f"{text} · {row['code']} · {count_label} {len(self.groups[key])} 个版本\n"
+                                + row["component_description"])
+            if col >= 6:
+                item.setTextAlignment(Qt.AlignCenter)
             self.table.setItem(index, col, item)
         self.render_actions(index, row, is_group=True)
 
@@ -885,7 +947,7 @@ class ComponentPage(QWidget):
         if path.is_relative_to(library.root()):
             path = path.relative_to(library.root())
         self.edit(dict(name=previous["name"] if previous else path.stem, requires=pins,
-                       source=raw.decode(),definition=spec), path.as_posix())
+                       source=raw.decode(), definition=spec, allow_create_node=previous is None), path.as_posix())
 
     def detail(self, row):
         dialog = QDialog(self)

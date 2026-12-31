@@ -123,6 +123,8 @@ class Observations:
         # 运行记录挂在任务上，重登或更换节点实例不丢失上一条读数。
         record = getattr(getattr(self.node, "_task", None), "feedback_record", None)
         if record is not None:
+            if getattr(self.node, "node_type", "") == "monitor":
+                record.enter_monitor(at)
             record.update(status, text, self.node.node_config.get("name", ""), at)
         self.post(status=status, text=text, at=at, final=final)
         moment = time.monotonic()
@@ -151,6 +153,8 @@ class Observations:
         self.last_issue = None
         record = getattr(getattr(self.node, "_task", None), "feedback_record", None)
         if record is not None:
+            if getattr(self.node, "node_type", "") == "monitor":
+                record.enter_monitor()
             fields = (self.spec or {}).get("details", {})
             summary = " · ".join(f"{fields[k]['label']} {v}{fields[k].get('unit','')}" for k,v in details.items() if k in fields)
             record.update(status, summary, self.node.node_config.get("name", ""), datetime.now(timezone.utc).isoformat())

@@ -167,8 +167,15 @@ class BatchReleaseTests(unittest.TestCase):
 
     def test_release_button_stays_responsive_until_worker_finishes(self):
         allow_close = self.close_behaviour["ui"] = threading.Event()
-        self.submit(1, "ui")
-        self.assertTrue(self.started["ui"].wait(2))
+        self.fast.add("ui")
+        self.submit(1, "ui", "still-running", keep=True)
+        self.assertTrue(self.started["still-running"].wait(2))
+        self.assertEqual(set(self.manager.retained_windows()), {"ui"})
+        with self.assertRaises(BusinessException):
+            self.manager.free_resource(["still-running"], retained=self.manager.retained_windows())
+        with self.assertRaises(BusinessException):
+            self.manager.free_resource(["ui"], retained={"ui": BatchRelease()})
+        self.assertFalse(self.cancelled["still-running"].is_set())
         page = Mock()
         page.task_manager = self.manager
         page.async_task_executor = task_page.AsyncTaskScheduler()

@@ -21,7 +21,8 @@ LOCAL_TEMPLATE = """NOT EXISTS (SELECT 1 FROM tb_crm_installations i WHERE i.tem
 
 
 def enabled_local(conn):
-    return conn.execute("SELECT t.id,t.name FROM tb_task_tmpl t WHERE t.status=1 AND " + LOCAL_TEMPLATE)
+    return conn.execute("""SELECT t.id,t.name,p.name AS project_name,p.archived FROM tb_task_tmpl t
+                           JOIN tb_project p ON p.id=t.project_id WHERE t.status=1 AND """ + LOCAL_TEMPLATE)
 
 
 def require_local(conn, template_id):

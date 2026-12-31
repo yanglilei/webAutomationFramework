@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from src.frame.services.crm_inventory import Inventory
 from src.frame.services.remote_policy import heartbeat_policy
+from src.frame.services import remote_diagnostics
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -145,7 +146,7 @@ class ConnectionWorker(QThread):
     intake = pyqtSignal(str, bool, bool)
     start_execution = pyqtSignal(object, object, object)
 
-    def __init__(self, profile, manager, software_version, *, pairing=None):
+    def __init__(self, profile, manager, software_version, *, pairing=None, limits=None):
         super().__init__()
         self.profile = profile
         self.manager = manager
@@ -153,9 +154,12 @@ class ConnectionWorker(QThread):
         self.pairing = pairing
         self.shutdown = threading.Event()
         self.paused_intake = threading.Event()
+        from src.frame.services.crm_desktop import Desktop
+        self.desktop = Desktop()
         self.active = {}
         self.local_active = {}
-        self.capacity = 1
+        self.limits = limits
+        self.capacity = limits.state.value if limits else 1
         self.connection_profile = None
         self.outbox = None
         self.catalog_token = self.stamp = self.sent = None
@@ -235,8 +239,9 @@ class ConnectionWorker(QThread):
         installation = profile.get("installation_id") or str(uuid4())
         protocol = Protocol(address)
         try:
+            sent = self.limits.state if self.limits else None
             response = protocol.post("/pair", dict(installation_id=installation, name=name or socket.gethostname(),
-                                                   code=code))
+                                                   code=code, **({"capacity": sent.value} if sent else {})))
         finally:
             protocol.close()
         if not manifest and profile.get("address", "").strip().rstrip("/") == address.strip().rstrip("/"):
@@ -244,6 +249,9 @@ class ConnectionWorker(QThread):
         profile = dict(address=address, installation_id=installation, manifest=manifest,
                        token=response["token"], device_id=response["device_id"], delivery_key=response.get("delivery_key"))
         self.profile.save(profile)
+        if sent:
+            self.limits.receive(sent, response, paired=True)
+            self.capacity = self.limits.state.value
         self.pairing = None
         return profile
 
@@ -411,6 +419,8 @@ class ConnectionWorker(QThread):
 
     def handle_assignment(self, protocol, assignment, bindings, requested_at):
         run = RemoteRun(assignment, requested_at)
+        if getattr(self, "connection_profile", None) and assignment.get("task_id"):
+            run.diagnostic_scope = remote_diagnostics.scope(self.connection_profile, assignment)
         if assignment.get("confirm_launch"):
             run.on_launch = self.confirm_launch
         run.components = self.components
@@ -427,6 +437,7 @@ class ConnectionWorker(QThread):
             try:
                 if binding.get("delivery"):
                     from src.frame.services.crm_delivery import current, saved
+                    run.delivery_nonce = binding["delivery"]
                     installation = saved(binding["delivery"])
                     actual = current(installation) if installation and installation["state"] == "installed" else None
                 else:
@@ -504,7 +515,9 @@ class ConnectionWorker(QThread):
             if not run:
                 protocol.post(path, {"state": "failed"})
                 continue
-            protocol.post(path, {"state": "received"})
+            ack = protocol.post(path, {"state": "received"})
+            if ack and ack.get("state") in ("applied", "failed"):
+                continue
             action = command["action"]
             if action == "release":
                 self.manager.stop_remote(run.batch_no)
@@ -531,11 +544,18 @@ class ConnectionWorker(QThread):
         feedback_pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix="crm-feedback")
         sending = None
         feedback_protocol = None
+        desktop_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crm-desktop")
+        desktop_job = None
+        diagnostic_job = None
+        diagnostic_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crm-diagnostics")
         inventory_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crm-inventory")
         watcher = threading.Thread(target=self.watch_leases, daemon=True)
         watcher.start()
         try:
             profile = self.profile.load()
+            if self.limits is None:
+                from src.frame.services.device_capacity import DeviceCapacity
+                self.limits = DeviceCapacity(self.profile.path.parent, bool(profile.get("token")))
             if self.pairing:
                 profile = self.pair(profile)
             if not profile.get("token"):
@@ -558,7 +578,8 @@ class ConnectionWorker(QThread):
                     if self.catalog_token is not None:
                         self.sync_templates(protocol, capabilities)
                     used, accounts = resource_pool.snapshot()
-                    free = max(0, self.capacity - len(self.active) - used)
+                    sent_limit = self.limits.state
+                    free = max(0, sent_limit.value - len(self.active) - used)
                     sequence += 1
                     snapshot = dict(generation=generation, sequence=sequence, accounts=accounts) if generation else dict(start=True)
                     requested_at = time.monotonic()
@@ -569,13 +590,18 @@ class ConnectionWorker(QThread):
                             profile["local_paused"] = paused
                         except OSError:
                             self.status.emit("接单设置未能保存，重启后请核对")
+                    reports = self.desktop.reports if self.desktop.enabled else []
                     response = protocol.post("/heartbeat", dict(protocol=1, software_version=self.software_version,
-                        local_paused=paused, resources=snapshot,
+                        local_paused=paused, resources=snapshot, desktop=1, diagnostics=1, recoveries=reports,
+                        capacity_change=sent_limit.payload(), reported_capacity=sent_limit.value,
                         catalog=True, inventory=2, delivery=1, feedback_protocol=3, **heartbeat_policy(), stamp=self.stamp, available=free if self.sent is not None else 0,
                         leases=[dict(attempt_id=pk, lease=r.assignment["lease"])
                                 for pk, r in list(self.active.items()) if not r.stop_requested.is_set()],
                         local_leases=[dict(local_id=pk, lease=r.lease)
                                       for pk, r in list(self.local_active.items()) if not r.stop_requested.is_set()]))
+                    pending = response.get("diagnostic")
+                    if pending and (diagnostic_job is None or diagnostic_job.done()):
+                        diagnostic_job = diagnostic_pool.submit(remote_diagnostics.respond, dict(profile), pending)
                     try:
                         update_task_types(response.get("task_types"))
                     except OSError:
@@ -583,12 +609,12 @@ class ConnectionWorker(QThread):
                     self.refresh_inventory(response, inventory_pool)
                     synced = self.update_catalog(response)
                     generation = response.get("generation")
-                    resource_pool.capacity = max(1, response["capacity"])
+                    self.limits.receive(sent_limit, response)
+                    self.capacity = self.limits.state.value
                     if self.sent is None:
                         self.catalog_token = response.get("catalog_token")
                         self.sync_templates(protocol, capabilities)
                         synced = False
-                    self.capacity = response["capacity"]
                     for pk, run in list(self.active.items()):
                         if pk in response["renewed"]:
                             run.renew(response["lease_seconds"], requested_at)
@@ -601,7 +627,14 @@ class ConnectionWorker(QThread):
                         else:
                             run.stop()
                             self.manager.stop_remote(run.batch_no)
+                    self.desktop.enabled = response.get("desktop") == 1
+                    self.desktop.paused = set(response.get("paused_attempts", []))
                     self.process_commands(protocol, response.get("commands", []))
+                    if self.desktop.enabled and (desktop_job is None or desktop_job.done()):
+                        if desktop_job and desktop_job.exception():
+                            self.status.emit("托管操作暂未同步，将在下次心跳重试")
+                        desktop_job = desktop_pool.submit(self.desktop.sync, self, profile, reports,
+                                                          response.get("recoveries", []))
                     if sending is None or sending.done():
                         if sending and sending.exception():
                             self.status.emit("进度暂未同步，将在下次心跳重试")
@@ -614,6 +647,8 @@ class ConnectionWorker(QThread):
                     self.status.emit(f"已连接 CRM · 设备 {profile['device_id']} · {summary} · 容量 {self.capacity}")
                     self.intake.emit(response.get("device_name", socket.gethostname()), paused,
                                      response.get("accepting", True))
+                    # 心跳发出后本地可能刚开始预留，领取前复核。最终占用在执行器内原子确认。
+                    free = min(free, resource_pool.usage()["free"])
                     if synced and response.get("ready") and self.components.ready and self.can_claim(free, response):
                         requested_at = time.monotonic()
                         result = protocol.post("/tasks/claim", dict(generation=generation, sequence=sequence))
@@ -644,6 +679,9 @@ class ConnectionWorker(QThread):
         finally:
             self.shutdown.set()
             watcher.join()
+            self.desktop.enabled = False
+            diagnostic_pool.shutdown(wait=True, cancel_futures=True)
+            desktop_pool.shutdown(wait=True, cancel_futures=True)
             inventory_pool.shutdown(wait=True, cancel_futures=True)
             feedback_pool.shutdown(wait=True, cancel_futures=True)
             if feedback_protocol:

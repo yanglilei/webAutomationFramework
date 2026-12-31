@@ -108,32 +108,36 @@ CREATE TABLE IF NOT EXISTS tb_project (
         return True
 
     @staticmethod
-    def _list_filters(name, ids):
+    def _list_filters(name, ids, archived):
         clauses, params = [], []
         if name and name.strip():
             clauses.append("(name LIKE ? OR code LIKE ?)")
             params.extend([f"%{name.strip()}%"] * 2)
+        if archived in (0, 1):
+            clauses.append("archived=?")
+            params.append(archived)
         restrict_table_ids(clauses, params, ids)
         return (" WHERE " + " AND ".join(clauses) if clauses else ""), params
 
-    def get_total_count(self, name: Optional[str] = None, *, ids=None) -> int:
-        where, params = self._list_filters(name, ids)
+    def get_total_count(self, name: Optional[str] = None, *, ids=None, archived=None) -> int:
+        where, params = self._list_filters(name, ids, archived)
         with self.get_db_connection() as conn:
             return conn.execute("SELECT COUNT(*) FROM tb_project" + where, params).fetchone()[0]
 
-    def get_list_by_page(self, page_num=1, page_size=10, name=None, *, order=None, ids=None) -> List[Dict]:
-        where, params = self._list_filters(name, ids)
+    def get_list_by_page(self, page_num=1, page_size=10, name=None, *, order=None, ids=None, archived=None) -> List[Dict]:
+        where, params = self._list_filters(name, ids, archived)
         size = page_size if 1 <= page_size <= 100 else 10
         columns = {field: field for field in ("id", "name", "code", "archived", "create_time", "update_time")}
         sort_sql = table_order_by(order, columns, "create_time DESC, id DESC")
-        sql = "SELECT * FROM tb_project" + where + sort_sql + " LIMIT ? OFFSET ?"
+        sql = ("SELECT *, (SELECT COUNT(*) FROM tb_task_tmpl t WHERE t.project_id=tb_project.id) template_count "
+               "FROM tb_project") + where + sort_sql + " LIMIT ? OFFSET ?"
         with self.get_db_connection() as conn:
             rows = conn.execute(sql, (*params, size, (max(1, page_num) - 1) * size)).fetchall()
         return [self.dict_from_row(row) for row in rows]
 
-    def get_page_data(self, page_num=1, page_size=10, name=None, *, order=None, ids=None):
-        total = self.get_total_count(name, ids=ids)
-        rows = self.get_list_by_page(page_num, page_size, name, order=order, ids=ids)
+    def get_page_data(self, page_num=1, page_size=10, name=None, *, order=None, ids=None, archived=None):
+        total = self.get_total_count(name, ids=ids, archived=archived)
+        rows = self.get_list_by_page(page_num, page_size, name, order=order, ids=ids, archived=archived)
         return rows, total
 
     def get_all(self) -> List[Dict[str, Any]]:

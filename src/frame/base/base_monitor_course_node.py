@@ -125,6 +125,9 @@ class BaseMonitorCourseTaskNode(BasePYNode):
         完整监控流程（封装通用逻辑，子类无需修改）
         :return: 监控是否成功
         """
+        record = getattr(getattr(self, "_task", None), "feedback_record", None)
+        if record is not None and hasattr(record, "enter_monitor"):
+            record.enter_monitor()
         self.logger.info(f"===== 启动【课程监控】流程 =====")
         try:
             self.state = NodeState.PAUSED if self._task and self._task.pause_requested else NodeState.RUNNING

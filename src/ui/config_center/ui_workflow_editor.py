@@ -8,7 +8,7 @@ from src.frame.common.exceptions import BusinessException
 from src.frame.services.workflow_service import WorkflowService,safe_ref
 from src.ui.config_center.workflow_canvas import NodeLibrary,FlowNode,FlowEdge,FlowScene,FlowView,WIDTH,HEIGHT
 from src.ui.config_center.workflow_properties import WorkflowProperties
-from src.ui.widgets.desktop_style import use_theme
+from src.ui.widgets.desktop_style import COMBO_POPUP_STYLE, use_theme
 
 
 class StateCommand(QUndoCommand):
@@ -33,18 +33,19 @@ class WorkflowEditor(QDialog):
         self.setWindowTitle("流程编辑 · "+self.session.template["name"])
         self.setWindowFlags(self.windowFlags()|Qt.WindowMaximizeButtonHint|Qt.WindowMinimizeButtonHint)
         self.resize(1360,765)
-        use_theme(self, """
+        use_theme(self, COMBO_POPUP_STYLE + """
             QDialog { background:#f5f7fb; }
             QLabel { color:#24364a; }
             QPushButton { background:white;border:1px solid #c8d5e4;border-radius:4px;padding:6px 12px;color:#274a6e; }
             QPushButton:hover { background:#e9f2ff; }
             QPushButton:disabled { color:#a0aab8;background:#f1f4f8; }
             QPushButton#primary:enabled { background:#1665c1;color:white;border-color:#1665c1; }
-            QLineEdit,QComboBox,QSpinBox,QPlainTextEdit { background:white;border:1px solid #bfccdc;border-radius:4px;padding:4px; }
+            QLineEdit,QComboBox,QSpinBox,QPlainTextEdit { background:white;border:1px solid #bfccdc;border-radius:7px;padding:4px; }
             QComboBox QAbstractItemView {
-                background:white;color:#24364a;border:1px solid #bfccdc;
+                background:white;color:#24364a;border:none;border-radius:0;padding:5px;
                 selection-background-color:#175fae;selection-color:white;
             }
+            QComboBox QAbstractItemView::item { min-height:28px;padding:5px 9px;border-radius:6px; }
             QComboBox QAbstractItemView::item:hover,
             QComboBox QAbstractItemView::item:selected { background:#175fae;color:white; }
             QTreeWidget { background:white;border:1px solid #d9e3ef;border-radius:5px; }

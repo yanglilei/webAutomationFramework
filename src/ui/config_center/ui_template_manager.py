@@ -1,5 +1,5 @@
 """任务模板管理页，复用现有表格的查询、分页和基本编辑。"""
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QComboBox, QDialog, QInputDialog, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
@@ -14,8 +14,9 @@ from src.ui.config_center.ui_global_settings import confirm_changes
 
 
 class TemplateManagerPage(UITaskTmpl):
+    create_requested = pyqtSignal(int)
     management_columns = ("id", "name", "project_name", "start_node_name", "status")
-    management_widths = {"id": 56, "project_name": 160, "name": 260, "start_node_name": 160}
+    management_widths = {"favorite": 54, "project_name": 132, "name": 182, "business_type": 88, "start_mode": 82, "status": 80}
     add_button_label = "新增模板"
     batch_delete_label=None
 
@@ -23,6 +24,7 @@ class TemplateManagerPage(UITaskTmpl):
         self.copy_ids = ()
         self.service=TemplateService()
         super().__init__()
+        self.table.horizontalHeader().sectionResized.connect(self.table.updateGeometries)
 
     def get_headers(self):
         headers=super().get_headers()
@@ -30,7 +32,7 @@ class TemplateManagerPage(UITaskTmpl):
         headers.append(TableHeader("模板来源","crm_origin",is_add_visible=False,is_edit_visible=False))
         headers.append(TableHeader("起始节点","start_node_name",is_add_visible=False,is_edit_visible=False))
         for header in headers:
-            if header.field_name in ("domain","login_interval","is_quit_browser_when_finished","start_node_id","create_time","update_time"):
+            if header.field_name in ("id","start_node_name","crm_origin","domain","login_interval","is_quit_browser_when_finished","start_node_id","create_time","update_time"):
                 header.is_column_visible=False
         return headers
 
@@ -74,6 +76,9 @@ class TemplateManagerPage(UITaskTmpl):
         return self.service.update_basic
 
     def add_widget_to_toolbar(self):
+        create = QPushButton("使用模板")
+        create.setProperty("role", "primary")
+        create.clicked.connect(lambda: self._single(lambda row: self.create_requested.emit(row["id"])))
         flow=QPushButton("配置流程")
         flow.clicked.connect(lambda:self._single(self.open_flow))
         params=QPushButton("默认参数")
@@ -92,7 +97,7 @@ class TemplateManagerPage(UITaskTmpl):
         self.show_all = QPushButton("显示全部模板")
         self.show_all.clicked.connect(lambda: self.show_copies([]))
         self.show_all.hide()
-        return [self.show_all, flow, params, extra]
+        return [create, self.show_all, flow, params, extra]
 
     def build_query_condition(self):
         condition = super().build_query_condition()

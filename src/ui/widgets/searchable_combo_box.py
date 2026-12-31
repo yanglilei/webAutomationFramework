@@ -1,6 +1,8 @@
 from PyQt5.QtCore import QEvent, QPoint, QSortFilterProxyModel, Qt
 from PyQt5.QtWidgets import QComboBox, QFrame, QLabel, QLineEdit, QListView, QVBoxLayout
 
+from .desktop_style import SEARCHABLE_COMBO_POPUP, use_theme
+
 
 class SearchableComboBox(QComboBox):
     def __init__(self, item_name):
@@ -12,8 +14,10 @@ class SearchableComboBox(QComboBox):
         self._popup.setObjectName("searchableComboPopup")
         self._popup.setFrameShape(QFrame.StyledPanel)
         self._popup.setAutoFillBackground(True)
+        self._popup.setAttribute(Qt.WA_TranslucentBackground)
         layout = QVBoxLayout(self._popup)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
 
         self._search = QLineEdit()
         self._search.setPlaceholderText(f"输入{item_name}筛选")
@@ -37,6 +41,7 @@ class SearchableComboBox(QComboBox):
         self._results.clicked.connect(self._select)
         self._popup.installEventFilter(self)
         self._search.installEventFilter(self)
+        use_theme(self._popup, SEARCHABLE_COMBO_POPUP)
 
     def showPopup(self):
         self._search.clear()

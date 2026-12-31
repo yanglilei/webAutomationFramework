@@ -34,7 +34,7 @@ def inspect_file(path):
         finally:
             book.close()
     except Exception as exc:
-        raise BusinessException(f"无法读取 Excel：{exc}") from exc
+        raise BusinessException("无法读取 Excel，请确认文件存在且可打开。") from exc
 
 
 def detect_columns(path, sheet, *, report_header=False):
@@ -88,33 +88,76 @@ def parse_text(text):
     return _check(rows)
 
 
-def review_excel(info):
+def selected_rows(info, first, last):
+    rows = info.get("selected_rows")
+    if rows is None:
+        return range(first, last + 1)
+    if (not isinstance(rows, list) or not rows or
+            any(type(i) is not int or not first <= i <= last for i in rows) or
+            rows != sorted(set(rows))):
+        raise BusinessException("批次原表行号无效，请重新核对名单")
+    return rows
+
+
+def scan_excel(info, *, sheet_stats=None):
+    """读取选区一次。密码仅供内存校验，不进入行清单。"""
     from openpyxl import load_workbook
     from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
 
-    # 与执行器读取的实际值一致，并拒绝可能被 Excel 重算的凭据公式。
+    ac, start = coordinate_from_string(info["username_start_cell"])
+    ac2, end = coordinate_from_string(info["username_end_cell"])
+    pc, ps = coordinate_from_string(info["password_start_cell"])
+    pc2, pe = coordinate_from_string(info["password_end_cell"])
+    if ac != ac2 or pc != pc2 or start != ps or end != pe or start > end or ac == pc:
+        raise BusinessException("账号和密码必须位于不同列且行范围相同")
+    ai, pi = column_index_from_string(ac), column_index_from_string(pc)
+    if max(ai, pi) > 16384 or end > 1048576:
+        raise BusinessException("所选区域超出 Excel 范围")
+    wanted = selected_rows(info, start, end)
+    if not isinstance(wanted, range):
+        wanted = set(wanted)
     book = load_workbook(info["workbook_addr"], read_only=True, data_only=False)
+    valid, missing, blanks, errors, seen = {}, {}, [], [], set()
     try:
         ws = book[info["sheet_name"]]
-        ac, start = coordinate_from_string(info["username_start_cell"])
-        ac2, end = coordinate_from_string(info["username_end_cell"])
-        pc, ps = coordinate_from_string(info["password_start_cell"])
-        pc2, pe = coordinate_from_string(info["password_end_cell"])
-        if ac != ac2 or pc != pc2 or start != ps or end != pe or start > end or ac == pc:
-            raise BusinessException("账号和密码必须位于不同列且行范围相同")
-        ai, pi = column_index_from_string(ac), column_index_from_string(pc)
-        rows = []
-        formula_errors = []
-        for i,row in enumerate(ws.iter_rows(min_row=start,max_row=end,max_col=max(ai,pi)),start):
-            account,password = row[ai-1],row[pi-1]
-            if account.data_type=="f" or password.data_type=="f":
-                formula_errors.append(f"第 {i} 行账号或密码是公式，请转换为文本值")
+        if sheet_stats is not None:
+            sheet_stats["rows"] = ws.max_row
+        if ws.max_row is not None and max(wanted) > ws.max_row:
+            raise BusinessException("所选行超出工作表范围，请核对起止行")
+        first = min(ai, pi)
+        rows = ws.iter_rows(min_row=min(wanted), max_row=max(wanted), min_col=first, max_col=max(ai, pi))
+        for i, row in enumerate(rows, min(wanted)):
+            if i not in wanted:
                 continue
-            rows.append((i,account.value,password.value))
-        users, errors = _check(rows)
-        return users, errors + formula_errors
+            a, p = row[ai-first], row[pi-first]
+            name = "" if a.value is None else str(a.value).strip()
+            password = "" if p.value is None else str(p.value)
+            if a.data_type == "f" or p.data_type == "f":
+                errors.append(f"第 {i} 行账号或密码是公式，请转换为文本值")
+            elif not name and not password.strip():
+                blanks.append(i)
+            elif not name or not password.strip():
+                missing[i] = "缺少密码" if name else "缺少账号"
+            elif name in seen:
+                errors.append(f"第 {i} 行账号重复，请只保留一行。")
+            else:
+                seen.add(name)
+                valid[i] = {"username": name, "password": password}
+        if len(valid) + len(missing) + len(blanks) + len(errors) != len(wanted):
+            errors.append("工作表行数已变化，请核对起止行")
+        return valid, missing, blanks, errors
     finally:
         book.close()
+
+
+def review_excel(info):
+    valid, missing, blanks, errors = scan_excel(info)
+    errors.extend(f"第 {i} 行{reason}，请补全。" for i, reason in missing.items())
+    if info.get("selected_rows") and blanks:
+        errors.append("原表所选账号已变为空行，请重新核对")
+    if not valid:
+        errors.append("没有有效账号")
+    return list(valid.values()), errors
 
 
 def account_digest(accounts):
@@ -134,6 +177,6 @@ def check_before_start(info, expected):
         try:
             current = signature(info)
         except Exception as exc:
-            raise UserDataChanged(f"Excel 用户范围校验失败：{exc}") from exc
+            raise UserDataChanged("Excel 用户范围校验失败，请核对原文件、工作表和行号。") from exc
         if current != expected:
             raise UserDataChanged("Excel 账号或顺序发生变化，请重新确认并创建批次")

@@ -12,7 +12,7 @@ from src.frame.dao import base_db
 from src.frame.dao.async_db_task_scheduler import AsyncTaskScheduler
 from src.frame.dao.db_manager import db
 from src.ui.ui_crm_connection import CrmConnectionPage
-from src.ui.ui_main_window import MainWindow
+from src.ui.ui_main_window import MainWindow, configure_display
 from src.ui.widgets.desktop_style import desktop_theme
 from src.utils.sys_path_utils import SysPathUtils
 
@@ -21,8 +21,7 @@ from src.utils.sys_path_utils import SysPathUtils
 def desktop(tmp_path, monkeypatch):
     global app
     if not QApplication.instance():
-        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
-        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
+        configure_display()
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
     monkeypatch.setattr(SysPathUtils, "get_data_file_dir", classmethod(lambda cls: str(tmp_path)))
@@ -52,6 +51,150 @@ def capture(window, name):
         app.processEvents()
         preview = window.grab().scaledToWidth(window.width(), Qt.SmoothTransformation)
         assert preview.save(str(Path(directory) / (name + ".png")))
+
+
+def test_device_name_elides_and_refreshes(desktop):
+    page = desktop.crm_connection_page
+    sidebar = desktop.nav_widget
+    name = sidebar.device
+    page.device_name = "DESKTOP-9QH263S"
+    page.state_changed.emit()
+    desktop.dashboard.show_batches(True, "", [])
+    app.processEvents()
+    assert name.text().endswith("…")
+    assert name.fontMetrics().horizontalAdvance(name.text()) <= name.contentsRect().width()
+    assert name.toolTip() == name.accessibleName() == page.device_name
+    assert desktop.device_header.device.text() == page.device_name
+    capture(desktop, "device-rounded")
+    sidebar.toggle.click()
+    page.device_name = "教务处课程学习专用运行终端 03"
+    page.state_changed.emit()
+    sidebar.toggle.click()
+    app.processEvents()
+    assert name.text().endswith("…") and name.toolTip() == page.device_name
+    page.device_name = "终端 03"
+    page.state_changed.emit()
+    assert name.text() == page.device_name and not name.toolTip()
+
+
+def test_status_bar_shares_window_inset(desktop):
+    for width, height in ((1000, 700), (1210, 800)):
+        desktop.resize(width, height)
+        app.processEvents()
+        bar = desktop.status_bar
+        bounds = desktop.centralWidget().rect()
+        inset = desktop.device_header.geometry().top()
+        assert inset == 4
+        assert bar.geometry() == bounds.adjusted(inset, height - inset - bar.height(), -inset, -inset)
+        assert bar.isSizeGripEnabled() and desktop.running_label.isVisible()
+    capture(desktop, "status-inset")
+
+
+def test_crm_four_tabs_and_live_paging(desktop, monkeypatch):
+    from types import SimpleNamespace
+    from threading import Event
+    from src.frame.services.crm_agent import ConnectionWorker
+    from src.frame.services import resource_pool
+
+    page = desktop.crm_connection_page
+    worker = page.worker = ConnectionWorker(page.profile, page.manager, "test")
+    worker.connection_profile = dict(device_id=3)
+    worker.desktop.enabled = True
+    monkeypatch.setattr(worker, "isRunning", lambda: True)
+    monkeypatch.setattr(resource_pool, "usage", lambda: {"reserved":20})
+    monkeypatch.setattr(page, "occupancy", lambda: (list(worker.active.values()), [], 54, 100))
+    desktop.navigate("crm", "overview")
+    page.connection_status("已连接 CRM")
+    page.sync_intake("运行终端 03", False, True)
+    try:
+        data = worker.desktop
+        data.first = data.result = ((False, 1, "all"), [], {"all":0})
+        page.refresh_tasks()
+        assert page.empty.isVisible() and not page.pager.isVisible()
+        capture(desktop, "crm-empty")
+        for i in range(45):
+            run = SimpleNamespace(assignment=dict(task_id=8205-i, attempt_id=i+1,
+                                  template=dict(key="course", operation="study", display_name="课程学习", revision="1.2")),
+                                  finished=Event(), started=Event(), stop_requested=Event(), pause_requested=Event(),
+                                  observation={"point":{"text":"学习进度 42%"}}, masked_account=f"138****{6205-i}")
+            run.started.set()
+            worker.active[i+1] = run
+        worker.active[1].assignment["template"]["display_name"] = "成绩查询"
+        worker.active[2].assignment["template"]["display_name"] = "学时核查"
+        worker.active[2].observation["point"]["text"] = "正在读取学时"
+        worker.active[4].observation["point"]["text"] = "登录成功"
+        for i in range(5, 46):
+            worker.active[i].assignment["task_id"] -= 1
+            worker.active[i].masked_account = f"138****{6205-i}"
+        worker.active[1].finished.set()
+        worker.active[1].observation["point"]["text"] = "已取得成绩"
+        worker.active[4].pause_requested.set()
+        data.paused = {4}
+        issues = [dict(name="课程学习", masked_account="138****6206", version="1.2", task_id=8206,
+                       number=1, attempt_id=47, state="failed", decision=None, status="learning", percent=65, issue="execution_failed"),
+                  dict(name="课程学习", masked_account="138****6201", version="1.2", task_id=8201,
+                       number=1, attempt_id=46, state="review", decision=None, status="review")]
+        data.first = data.result = ((False, 1, "all"), issues, {"all":2})
+        desktop.resize(1032, 884)
+        page.refresh_tasks()
+        app.processEvents()
+        assert page.capacity.free.text() == "1"
+        assert page.tasks.rowCount() == 6 and page.page_label.text() == "1 / 8"
+        assert page.tasks.item(0, 2).text() == "学习进度 65%"
+        assert all(page.tabs.tabBar().rect().contains(page.tabs.tabBar().tabRect(i)) for i in range(4))
+        assert page.filters["running"][0].text().endswith("43")
+        assert page.filters["issues"][0].text().endswith("2")
+        assert page.tasks.horizontalScrollBar().maximum() == 0
+        capture(desktop, "crm-current")
+        desktop.resize(1000, 700)
+        app.processEvents()
+        assert (desktop.width(), desktop.height()) == (1000, 700)
+        assert page.tasks.horizontalScrollBar().maximum() == 0
+        capture(desktop, "crm-compact")
+        desktop.resize(1032, 884)
+        page.next_page.click()
+        assert page.visible_rows[0]["task"] == 8200
+        page.filters["issues"][0].click()
+        assert page.page == 1 and page.tasks.rowCount() == 2
+        page.expand_task_row(0, 0)
+        assert page.expanded.row == 0
+        page.filters["paused"][0].click()
+        assert page.expanded.row == -1 and page.tasks.rowCount() == 1
+        assert page.visible_rows[0]["commands"][0][0] == "继续"
+        with patch("src.ui.ui_crm_connection.QMessageBox.question", return_value=0):
+            next(b for b in page.tasks.cellWidget(0,4).findChildren(QPushButton) if b.text()=="停止").click()
+        assert not data.pending
+        page.filters["waiting"][0].click()
+        assert page.tasks.rowCount() == 1 and not page.visible_rows[0]["commands"]
+        page.tabs.setCurrentWidget(page.history_page)
+        assert data.view == (True, 1, "all")
+        data.result = (data.view, [dict(issues[0], decision="handled", archived="2026-12-30T10:11:12Z")],
+                       dict(all=1, handled=1, completed=0, stopped=0))
+        page.refresh_tasks()
+        assert page.tasks.isVisible() and not page.tasks.isColumnHidden(3)
+        assert not page.visible_rows[0]["commands"]
+        capture(desktop, "crm-history")
+        page.filters["handled"][0].click()
+        assert data.view == (True, 1, "handled")
+        page.tabs.setCurrentWidget(page.setup_page)
+        capture(desktop, "crm-device")
+        worker.deliveries.waiting["sample"] = dict(nonce="sample", name="课程学习", number=2,
+                                                  state="parameters", slots=[("登录节点","login_url")])
+        worker.deliveries.history["previous"] = dict(nonce="previous", name="学时核查", number=1,
+                                                    state="installed")
+        page.refresh_tasks()
+        page.tabs.setCurrentWidget(page.deliveries)
+        capture(desktop, "crm-deliveries")
+        page.deliveries.open_catalog()
+        assert page.deliveries.table.isVisible()
+        page.tabs.setCurrentWidget(page.overview_page)
+        page.connection_status("正在重连")
+        page.refresh_tasks()
+        assert not page.pause_button.isEnabled() and "最后同步" in page.hint.text()
+        assert not any(b.isEnabled() for b in page.tasks.cellWidget(3,4).findChildren(QPushButton)
+                       if b.text() in ("暂停", "停止"))
+    finally:
+        page.worker = None
 
 
 def test_routes_and_shared_draft(desktop):

@@ -4,9 +4,9 @@ import re
 from weakref import WeakKeyDictionary
 
 from PyQt5 import sip
-from PyQt5.QtCore import QObject, QPointF, QSettings, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QObject, QPointF, QSettings, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPalette, QPen, QPixmap
-from PyQt5.QtWidgets import QApplication, QComboBox
+from PyQt5.QtWidgets import QApplication, QComboBox, QFrame, QWidget
 
 
 CANVAS = "#f3f6fa"
@@ -31,6 +31,7 @@ CYAN_COLORS = {
     TEXT: "#173337",
     MUTED: "#49676a",
     ACCENT: "#087681",
+    "#235fe2": "#087681",
     ACCENT_HOVER: "#076572",
     ACCENT_FOCUS: "#075662",
     SELECTED: "#d9f0f1",
@@ -65,7 +66,26 @@ CYAN_COLORS = {
     "#c8d5e4": "#adc7c8",
 }
 
-CONTROLS = f"""
+COMBO_ARROW_STYLE = """
+    QComboBox::drop-down {
+        width: 28px; border: none; background: transparent;
+    }
+    QComboBox::down-arrow { image: none; }
+"""
+
+COMBO_POPUP_STYLE = COMBO_ARROW_STYLE + f"""
+    QComboBox QAbstractItemView {{
+        background: {SURFACE}; color: {TEXT}; border: none; border-radius: 0;
+        padding: 5px; outline: 0;
+        selection-background-color: {SELECTED}; selection-color: {TEXT};
+    }}
+    QComboBox QAbstractItemView::item {{
+        min-height: 28px; padding: 5px 9px; border-radius: 6px;
+    }}
+    QComboBox QAbstractItemView::item:hover {{ background: #eef4fc; }}
+"""
+
+CONTROLS = COMBO_POPUP_STYLE + f"""
     QLabel {{ color: {TEXT}; }}
     QLabel[heading="true"] {{ font-size: 15px; font-weight: 600; }}
     QLabel[pageTitle="true"] {{ font-size: 22px; font-weight: 600; }}
@@ -74,11 +94,11 @@ CONTROLS = f"""
     QLabel[tone="warning"] {{ color: {WARNING}; }}
     QLabel[tone="error"] {{ color: {ERROR}; }}
     QFrame[card="true"], QFrame#searchableComboPopup {{
-        background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px;
+        background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px;
     }}
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
         background: {SURFACE}; color: {TEXT}; border: 1px solid #aebdce;
-        border-radius: 5px; padding: 5px 8px;
+        border-radius: 7px; padding: 5px 8px;
     }}
     QComboBox {{ padding-right: 22px; }}
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
@@ -89,7 +109,7 @@ CONTROLS = f"""
     }}
     QPushButton {{
         color: {TEXT}; background: {SURFACE}; border: 1px solid #aebdce;
-        border-radius: 5px; padding: 6px 11px;
+        border-radius: 7px; padding: 6px 11px;
     }}
     QPushButton:hover {{ background: #eef4fc; }}
     QPushButton:pressed {{ background: #e0ebf9; }}
@@ -106,6 +126,7 @@ CONTROLS = f"""
     QPushButton:disabled {{ color: #627286; background: #edf1f6; border-color: {BORDER}; }}
     QTableWidget, QTableView#componentActions {{
         background: {SURFACE}; color: {TEXT}; border: 1px solid {BORDER};
+        border-radius: 10px;
         gridline-color: {BORDER}; alternate-background-color: #f6f8fb;
         selection-background-color: {SELECTED}; selection-color: {TEXT};
     }}
@@ -119,19 +140,35 @@ CONTROLS = f"""
 TABLE_FILTERS = CONTROLS + f"""
     QComboBox, QLineEdit {{ padding-top: 3px; padding-bottom: 3px; }}
     QPushButton {{ padding-top: 4px; padding-bottom: 4px; }}
-    QComboBox::drop-down {{
-        subcontrol-origin: padding; subcontrol-position: top right; width: 20px;
-        border: none; background: transparent;
+"""
+
+SEARCHABLE_COMBO_POPUP = f"""
+    QFrame#searchableComboPopup {{
+        background: {SURFACE}; color: {TEXT}; border: none; border-radius: 0;
     }}
-    QComboBox QAbstractItemView {{
-        background: {SURFACE}; color: {TEXT}; border: 1px solid {BORDER};
+    QFrame#searchableComboPopup QLineEdit {{
+        background: {SURFACE}; color: {TEXT}; border: 1px solid #aebdce;
+        border-radius: 7px; padding: 5px 8px;
+    }}
+    QFrame#searchableComboPopup QLineEdit:focus {{
+        border-color: {ACCENT}; background: #f5f9ff;
+    }}
+    QFrame#searchableComboPopup QListView {{
+        background: {SURFACE}; color: {TEXT}; border: none; border-radius: 0;
+        padding: 4px; outline: 0;
         selection-background-color: {SELECTED}; selection-color: {TEXT};
     }}
+    QFrame#searchableComboPopup QListView::item {{
+        min-height: 28px; padding: 5px 9px; border-radius: 6px;
+    }}
+    QFrame#searchableComboPopup QListView::item:hover {{ background: #eef4fc; }}
+    QFrame#searchableComboPopup QLabel {{ color: {MUTED}; padding: 12px; }}
 """
 
 TABS = f"""
-    QTabWidget::pane {{ background: {CANVAS}; border: 1px solid {BORDER}; top: -1px; }}
-    QTabBar::tab {{ color: {MUTED}; background: {CANVAS}; padding: 8px 14px; font-size: 14px; }}
+    QTabWidget::pane {{ background: {CANVAS}; border: 1px solid {BORDER}; border-radius: 10px; }}
+    QTabBar::tab {{ color: {MUTED}; background: {CANVAS}; padding: 8px 14px; font-size: 14px;
+        border-top-left-radius: 7px; border-top-right-radius: 7px; }}
     QTabBar::tab:selected {{
         color: {ACCENT}; background: {SURFACE}; border-bottom: 2px solid {ACCENT}; font-weight: 600;
     }}
@@ -139,7 +176,7 @@ TABS = f"""
 """
 
 NAVIGATION = f"""
-    QWidget#desktopSidebar {{ background: {SURFACE}; border-right: 1px solid {BORDER}; }}
+    QWidget#desktopSidebar {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px; }}
     QListWidget#desktopNavigation {{ background: {SURFACE}; border: 1px solid transparent; outline: 0; }}
     QListWidget#desktopNavigation::item {{
         min-height: 40px; margin: 2px 0; padding-left: 9px; border-radius: 6px; color: {TEXT};
@@ -148,8 +185,11 @@ NAVIGATION = f"""
     QListWidget#desktopNavigation::item:selected {{
         color: {ACCENT}; background: {SELECTED}; font-weight: 600;
     }}
-    QWidget#desktopContent {{ background: {CANVAS}; }}
-    QStatusBar {{ background: {SURFACE}; border-top: 1px solid {BORDER}; }}
+    QWidget#desktopContent {{ background: {CANVAS}; border-radius: 14px; }}
+    QStatusBar {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 10px; }}
+    QStatusBar::item {{ border: none; }}
+    QStatusBar QPushButton {{ color: {ACCENT}; border: none; border-radius: 7px; font-weight: 600; padding: 4px 12px; }}
+    QStatusBar QPushButton:hover {{ background: {SELECTED}; }}
     QStatusBar QLabel {{ padding: 0 4px; color: {MUTED}; }}
     QStatusBar QLabel[tone="success"] {{ color: {SUCCESS}; }}
     QStatusBar QLabel[tone="error"] {{ color: {ERROR}; }}
@@ -187,6 +227,8 @@ class DesktopTheme(QObject):
     def apply(self, widget, blue_style):
         self.styles[widget] = blue_style
         widget.setStyleSheet(self.stylesheet(blue_style))
+        for combo in ([widget] if isinstance(widget, QComboBox) else []) + widget.findChildren(QComboBox):
+            _install_combo_arrow(combo, self.color(TEXT))
 
     def set_theme(self, name):
         if name not in THEME_OPTIONS or name == self.name:
@@ -200,6 +242,9 @@ class DesktopTheme(QObject):
                 del self.styles[widget]
             else:
                 widget.setStyleSheet(self.stylesheet(blue_style))
+        for combo in QApplication.allWidgets():
+            if isinstance(combo, QComboBox) and hasattr(combo, "_combo_arrow_overlay"):
+                combo._combo_arrow_overlay.update_color(self.color(TEXT))
         self.changed.emit()
 
     def _apply_palette(self):
@@ -215,6 +260,51 @@ def desktop_theme():
     if not hasattr(app, "_desktop_theme"):
         app._desktop_theme = DesktopTheme(app)
     return app._desktop_theme
+
+
+class _ComboArrowOverlay(QWidget):
+    def __init__(self, combo, color):
+        super().__init__(combo)
+        self.combo = combo
+        self.color = color
+        self.setObjectName("comboArrow")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setStyleSheet("background: transparent; border: none;")
+        self.setFixedSize(16, 16)
+        combo.installEventFilter(self)
+        self.reposition()
+        self.show()
+        self.raise_()
+
+    def update_color(self, color):
+        self.color = color
+        self.update()
+        self.raise_()
+
+    def reposition(self):
+        self.move(max(0, self.combo.width() - self.width() - 5),
+                  max(0, (self.combo.height() - self.height()) // 2))
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(self.color), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawLine(2, 5, 8, 11)
+        painter.drawLine(8, 11, 14, 5)
+        painter.end()
+
+    def eventFilter(self, watched, event):
+        if watched is self.combo and event.type() in (QEvent.Resize, QEvent.Show, QEvent.EnabledChange):
+            self.reposition()
+        return False
+
+
+def _install_combo_arrow(combo, color):
+    if combo.__class__.__name__ == "StateFilter" or hasattr(combo, "_combo_arrow_overlay"):
+        return
+    combo.setProperty("simpleComboArrow", True)
+    combo.view().setFrameShape(QFrame.NoFrame)
+    combo._combo_arrow_overlay = _ComboArrowOverlay(combo, color)
 
 
 def use_theme(widget, stylesheet):
@@ -237,6 +327,8 @@ def navigation_icon(name):
                     ((3, 12), (9, 15)), ((9, 15), (15, 12))],
         "logs": [((6, 6), (12, 6)), ((6, 9), (12, 9)), ((6, 12), (10, 12))],
         "activation": [((9, 9), (9, 12))],
+        "expand": [((7, 5), (11, 9)), ((11, 9), (7, 13))],
+        "collapse": [((5, 7), (9, 11)), ((9, 11), (13, 7))],
     }
     pixmap = QPixmap(QSize(36, 36))
     pixmap.setDevicePixelRatio(2)

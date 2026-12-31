@@ -109,6 +109,7 @@ def test_component_page_and_form(local, component_app):
     info = dict(name="测试组件",source=SOURCE.decode(),requires=[],definition=SPEC)
     dialog = VersionDialog(page, info)
     assert dialog.fields()[0]["batch"] is False
+    assert dialog.create_node_button is None
     with patch.object(QMessageBox,"warning") as warning:
         dialog.save()
         warning.assert_not_called()
@@ -123,6 +124,45 @@ def test_component_page_and_form(local, component_app):
     assert editor.value() == {"notify":False}
     editor.close()
     page.close()
+
+
+def test_component_registration_can_create_node(local, component_app):
+    from PyQt5.QtWidgets import QMessageBox, QDialog
+    from src.frame.dao.db_manager import db
+    from src.ui.config_center.ui_components import VersionDialog
+
+    info = dict(name="可直接建节点", source=SOURCE.decode(), requires=[], definition=SPEC,
+                allow_create_node=True)
+    dialog = VersionDialog(None, info)
+    with patch.object(QMessageBox, "information") as notice, patch.object(QMessageBox, "warning") as warning:
+        dialog.create_node_button.click()
+        warning.assert_not_called()
+        notice.assert_called_once()
+    assert dialog.result() == QDialog.Accepted
+    node, = db.node_dao.get_list()
+    version, = library.versions()
+    assert node["name"] == "可直接建节点"
+    assert node["type"] == SPEC["kind"]
+    assert node["component_path"] == version["component_path"]
+    dialog.close()
+
+
+def test_component_registration_keeps_registered_version_when_node_creation_fails(local, component_app):
+    from PyQt5.QtWidgets import QMessageBox, QDialog
+    from src.frame.common.exceptions import BusinessException
+    from src.frame.dao.db_manager import db
+    from src.ui.config_center.ui_components import VersionDialog
+
+    info = dict(name="节点创建失败后保留", source=SOURCE.decode(), requires=[], definition=SPEC,
+                allow_create_node=True)
+    dialog = VersionDialog(None, info)
+    with patch.object(db.node_dao, "add_one", side_effect=BusinessException("编号冲突")), \
+            patch.object(QMessageBox, "warning") as warning:
+        dialog.create_node_button.click()
+        warning.assert_called_once()
+    assert dialog.result() == QDialog.Accepted
+    assert len(library.versions()) == 1
+    dialog.close()
 
 
 def test_component_name_width_drag_persist_and_reset(local, tmp_path, component_app, monkeypatch):

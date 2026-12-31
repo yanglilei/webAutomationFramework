@@ -12,10 +12,14 @@ from src.frame.services.batch_service import BatchService
 
 
 @pytest.fixture
-def installation(tmp_path, monkeypatch):
+def installation(tmp_path, monkeypatch, request):
     monkeypatch.setattr(base_db, "DB_FILE_PATH", str(tmp_path / "data" / "frame_config.db"))
     monkeypatch.setattr(component_library, "root", lambda: tmp_path)
-    db.init_database()
+    from src.frame.dao import migrations
+    from unittest.mock import patch
+    # 用真实的历史迁移链建库，不能仅回退版本号而遗留新表。
+    with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:getattr(request, "param", None)]):
+        db.init_database()
     project = db.project_dao.add_one({"name": "迁移测试项目"})
     (tmp_path / "components").mkdir()
     return tmp_path, project
@@ -103,12 +107,10 @@ def test_migrate_history_and_pending_batches_only(installation):
     assert "backup" not in component_migration.migrate_references(root, expected_plan=remaining["plan_id"])
 
 
+@pytest.mark.parametrize("installation", [9], indirect=True)
 def test_cli_previews_legacy_schema_and_rejects_stale_plan(installation):
     root, _ = installation
     node_id = node(root, "legacy")
-    with db.get_db_connection(write=True) as conn:
-        conn.execute("DROP TABLE tb_component")
-        conn.execute("DELETE FROM tb_schema_version WHERE version>9")
     script = Path(__file__).resolve().parents[1] / "migrate_component_references.py"
     args = [sys.executable, "-X", "utf8", str(script), "--root", str(root)]
     preview = subprocess.run(args, cwd=root, capture_output=True, encoding="utf-8", check=True)

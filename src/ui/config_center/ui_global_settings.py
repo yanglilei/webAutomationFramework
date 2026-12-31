@@ -19,7 +19,7 @@ from src.ui.widgets.config_field import ConfigField
 from src.ui.widgets.config_dialog import _display
 from src.ui.widgets.desktop_style import (
     ACCENT, ACCENT_FOCUS, ACCENT_HOVER, BORDER, CANVAS, ERROR, MUTED, SELECTED, SURFACE, TEXT,
-    THEME_OPTIONS, desktop_theme, use_theme,
+    COMBO_POPUP_STYLE, THEME_OPTIONS, desktop_theme, use_theme,
 )
 
 
@@ -27,10 +27,10 @@ CATEGORIES=("常用设置","浏览器设置","登录设置","任务运行","业�
 BUSINESS_TYPES=("学习","考试","登录","查询成绩","选课","上传作业","下载证书","采集信息")
 
 STACKED_LAYOUT_WIDTH = 740
-SETTINGS_STYLE = f"""
+SETTINGS_STYLE = COMBO_POPUP_STYLE + f"""
     QWidget#globalSettings, QDialog#settingsDialog {{ background: {CANVAS}; }}
     QFrame#settingsPanel, QListWidget#settingsNav {{
-        background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 6px;
+        background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px;
     }}
     QFrame#settingsHeader {{ border-bottom: 1px solid {BORDER}; }}
     QFrame#settingsFooter {{ border-top: 1px solid {BORDER}; }}
@@ -50,16 +50,17 @@ SETTINGS_STYLE = f"""
     }}
     QLineEdit, QComboBox, QPlainTextEdit, QSpinBox, QDoubleSpinBox {{
         color: {TEXT}; background: {SURFACE}; border: 1px solid #aebdce;
-        border-radius: 4px; padding: 4px 7px; font-size: 14px;
+        border-radius: 7px; padding: 4px 7px; font-size: 14px;
         selection-background-color: {ACCENT}; selection-color: {SURFACE};
     }}
     QComboBox QAbstractItemView {{ selection-background-color: {SELECTED}; selection-color: {TEXT}; }}
+    QComboBox {{ padding-right: 22px; }}
     QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
         border-color: {ACCENT};
     }}
     QPushButton {{
         color: {TEXT}; background: {SURFACE}; border: 1px solid #aebdce;
-        border-radius: 4px; padding: 4px 10px; font-size: 14px;
+        border-radius: 7px; padding: 4px 10px; font-size: 14px;
     }}
     QPushButton:hover {{ background: #eef4fc; border-color: #aebdce; }}
     QPushButton:focus {{ border-color: {ACCENT}; }}
@@ -79,7 +80,7 @@ SETTINGS_STYLE = f"""
     QPushButton#settingsRowAction:focus, QPushButton#settingsFavorite:focus {{ border-color: {ACCENT}; }}
     QPushButton#settingsRowAction:disabled, QPushButton#settingsFavorite:disabled {{ color: #627286; }}
     QListWidget#settingsNav {{ padding: 5px; outline: 0; font-size: 14px; }}
-    QListWidget#settingsNav::item {{ padding: 8px 12px; border: 1px solid transparent; border-radius: 4px; }}
+    QListWidget#settingsNav::item {{ padding: 8px 12px; border: 1px solid transparent; border-radius: 7px; }}
     QListWidget#settingsNav::item:hover {{ background: #eef4fc; }}
     QListWidget#settingsNav::item:selected {{
         background: {SELECTED}; color: {ACCENT}; border-left: 3px solid {ACCENT}; padding-left: 10px;
@@ -115,7 +116,10 @@ def setting_details(name, key, description):
     layout.setSpacing(1)
     label = setting_label(name, "settingsName", wrap=True)
     layout.addWidget(label)
-    layout.addWidget(setting_label(key, "settingsMeta", wrap=True))
+    if REGISTRY.get(key):
+        label.setToolTip("参数名  " + key)
+    else:
+        layout.addWidget(setting_label(key, "settingsMeta", wrap=True))
     if description:
         layout.addWidget(setting_label(description, "settingsMeta", wrap=True))
     return widget, label
@@ -342,6 +346,32 @@ class GlobalSettingsPage(QWidget):
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.setContentsMargins(12, 24, 12, 24)
         self.empty.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.capacity_bar = QFrame()
+        self.capacity_bar.setObjectName("settingRow")
+        capacity_layout = QHBoxLayout(self.capacity_bar)
+        capacity_layout.setContentsMargins(12, 8, 12, 8)
+        capacity_layout.addWidget(QLabel("设备总容量"))
+        self.capacity_value = QLabel()
+        capacity_layout.addWidget(self.capacity_value, 1)
+        self.capacity_edit = QPushButton("容量设置")
+        self.capacity_edit.clicked.connect(self.open_capacity)
+        capacity_layout.addWidget(self.capacity_edit)
+        self.body_layout.addWidget(self.capacity_bar)
+        self.window_bar = QFrame()
+        self.window_bar.setObjectName("settingRow")
+        window_layout = QHBoxLayout(self.window_bar)
+        window_layout.setContentsMargins(12, 8, 12, 8)
+        window_layout.addWidget(QLabel("窗口与启动"))
+        self.startup = QCheckBox("Windows 登录后启动")
+        self.startup.setAccessibleName("Windows 登录后自动启动")
+        self.tray_mode = QCheckBox("关闭窗口时收至托盘")
+        self.tray_mode.setAccessibleName("关闭窗口时收至托盘")
+        self.startup.toggled.connect(self.draft_changed)
+        self.tray_mode.toggled.connect(self.draft_changed)
+        window_layout.addWidget(self.startup)
+        window_layout.addWidget(self.tray_mode)
+        window_layout.addStretch()
+        self.body_layout.addWidget(self.window_bar)
         self.body_layout.addWidget(self.empty)
         self.body_layout.addStretch()
         self.scroll.setWidget(self.body)
@@ -360,6 +390,14 @@ class GlobalSettingsPage(QWidget):
         self.interval.textChanged.connect(self.draft_changed)
         footer_layout.addWidget(self.interval)
         footer_layout.addWidget(QLabel("秒"))
+        self.timeout_minutes = QLineEdit()
+        self.timeout_minutes.setAccessibleName("反馈超时提醒（分钟）")
+        self.timeout_minutes.setFixedWidth(58)
+        self.timeout_minutes.setToolTip("进入学习监控后，超过此时长没有新反馈时提醒")
+        self.timeout_minutes.textChanged.connect(self.draft_changed)
+        footer_layout.addWidget(QLabel("反馈提醒"))
+        footer_layout.addWidget(self.timeout_minutes)
+        footer_layout.addWidget(QLabel("分"))
         footer_layout.addWidget(self.status, 1)
         self.discard_button = QPushButton("放弃修改")
         self.discard_button.clicked.connect(self.discard_changes)
@@ -422,6 +460,12 @@ class GlobalSettingsPage(QWidget):
             rows,groups,favorites=self.service.load()
             self.saved_interval = self.service.progress_interval()
             self.interval.setText(str(self.saved_interval))
+            self.saved_timeout = self.service.feedback_timeout_minutes()
+            self.timeout_minutes.setText(str(self.saved_timeout))
+            self.saved_window = preferences = self.service.window_preferences()
+            with QSignalBlocker(self.startup), QSignalBlocker(self.tray_mode):
+                self.startup.setChecked(preferences["startup"])
+                self.tray_mode.setChecked(preferences["minimize_to_tray"])
             self._detach_rows(self.known)
             self._detach_rows(self.custom)
             self.rows,self.groups,self.favorites=rows,groups,favorites
@@ -459,8 +503,24 @@ class GlobalSettingsPage(QWidget):
         except Exception as exc:
             QMessageBox.warning(self,"加载失败",str(exc))
 
+    def open_capacity(self):
+        self.window().dashboard.open_capacity()
+        self.refresh_capacity()
+
+    def refresh_capacity(self):
+        page = getattr(self.window(), "crm_connection_page", None)
+        if page:
+            state = page.limits.state
+            status = "本地与 CRM 共享" if page.bound else "仅本机使用"
+            if state.conflict:
+                status = "两端修改待核对"
+            elif state.pending and page.bound:
+                status = "等待同步至 CRM"
+            self.capacity_value.setText(f"{state.value} 个名额  ·  {status}")
+
     def showEvent(self,event):
         super().showEvent(event)
+        self.refresh_capacity()
         if not self.dirty_count():
             self.reload_settings()
 
@@ -523,7 +583,11 @@ class GlobalSettingsPage(QWidget):
     def filter_rows(self):
         category=self.nav.currentItem().text() if self.nav.currentItem() else CATEGORIES[0]
         query=self.search.text().strip().casefold()
-        visible=0
+        self.window_bar.setVisible(("常用设置" == category and not query) or
+                                   bool(query and query in "窗口 启动 windows 登录后启动 关闭窗口时收至托盘"))
+        show_capacity = (category == "常用设置" and not query) or bool(query and query in "设备总容量 设备容量 容量设置 并发上限 名额")
+        self.capacity_bar.setVisible(show_capacity and hasattr(self.window(), "dashboard"))
+        visible=int(not self.capacity_bar.isHidden())
         for key,row in self.known.items():
             f=row.definition
             match=query in " ".join((key,f.label,f.description,f.category)).casefold()
@@ -546,7 +610,7 @@ class GlobalSettingsPage(QWidget):
         self.title.setText("搜索结果" if query else category)
         self.result_count.setText(f"{visible} 项")
         self.empty.setText("没有找到匹配的参数" if query else "此分类暂无参数")
-        self.empty.setVisible(visible == 0)
+        self.empty.setVisible(visible == 0 and self.window_bar.isHidden())
 
     def toggle_favorite(self,key):
         enabled=key not in self.favorites
@@ -647,12 +711,16 @@ class GlobalSettingsPage(QWidget):
         self.draft_changed()
 
     def dirty_count(self):
-        return sum(row.dirty() for row in self.known.values())+len(self.custom_draft)+int(self.interval.text()!=str(self.saved_interval))
+        return (sum(row.dirty() for row in self.known.values()) + len(self.custom_draft)
+                + int(self.interval.text()!=str(self.saved_interval))
+                + int(self.timeout_minutes.text()!=str(self.saved_timeout))
+                + int(self.startup.isChecked() != self.saved_window["startup"])
+                + int(self.tray_mode.isChecked() != self.saved_window["minimize_to_tray"]))
 
     def draft_changed(self):
         if self.loading:return
         count=self.dirty_count()
-        self.status.setText(f"{count} 项尚未保存" if count else "日志间隔立即生效，其他修改仅影响新批次")
+        self.status.setText(f"{count} 项尚未保存" if count else "窗口和提醒设置保存后生效")
         self.save_button.setEnabled(count > 0)
         self.discard_button.setEnabled(count > 0)
 
@@ -676,10 +744,25 @@ class GlobalSettingsPage(QWidget):
                     raise BusinessException("进度日志间隔须为正整数")
                 progress = self.saved_interval, int(text)
                 details.append(f"进度日志间隔 {self.saved_interval} → {int(text)} 秒（保存后立即生效）")
+            feedback_timeout = None
+            if self.timeout_minutes.text() != str(self.saved_timeout):
+                text = self.timeout_minutes.text().strip()
+                if not text.isdecimal() or len(text)>5 or int(text)<1:
+                    self.timeout_minutes.setFocus()
+                    raise BusinessException("反馈提醒分钟数须为正整数")
+                feedback_timeout = self.saved_timeout, int(text)
+                details.append(f"反馈提醒 {self.saved_timeout} → {int(text)} 分钟（进入学习监控后计时）")
+            preferences = self.saved_window
+            window = None
+            if (self.startup.isChecked() != preferences["startup"] or
+                    self.tray_mode.isChecked() != preferences["minimize_to_tray"]):
+                window = self.startup.isChecked(), self.tray_mode.isChecked()
+                details.append("窗口行为已更新（Windows 登录启动与关闭窗口托盘策略）")
             if not details:return
             if not confirm_changes(self,"全局参数变更预览","\n\n".join(details)):return
-            self.service.save_editor(self.rows,self.groups,known,self.custom_draft,progress)
+            self.service.save_editor(self.rows, self.groups, known, self.custom_draft, progress,
+                                     feedback_timeout, window)
             self.load()
-            self.status.setText("设置已保存 · 日志间隔立即生效，其他修改仅影响新批次")
+            self.status.setText("设置已保存 · 窗口和提醒设置保存后生效")
         except Exception as exc:
             QMessageBox.warning(self,"保存失败",str(exc))

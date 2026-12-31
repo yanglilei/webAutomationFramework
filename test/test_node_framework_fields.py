@@ -30,11 +30,13 @@ def test_runtime_address_is_used_only_when_blank(monkeypatch):
 
 def test_v11_upgrade_preserves_business_parameters():
     with closing(sqlite3.connect(":memory:")) as conn:
-        conn.execute("CREATE TABLE tb_node (id INTEGER PRIMARY KEY, node_params TEXT)")
+        conn.execute("CREATE TABLE tb_node (id INTEGER PRIMARY KEY, node_params TEXT, component_path TEXT)")
+        # 第 11 版已有组件版本表。保留真实前置结构，让后续回收站迁移也参与回归。
+        migrations._component_versions(conn, None)
         conn.execute("CREATE TABLE tb_schema_version (version INTEGER PRIMARY KEY)")
         conn.execute("INSERT INTO tb_schema_version VALUES (11)")
         original = '{"interval":0,"auto_commit":false}'
-        conn.execute("INSERT INTO tb_node VALUES (1, ?)", (original,))
+        conn.execute("INSERT INTO tb_node(id,node_params) VALUES (1, ?)", (original,))
         migrations.migrate(conn, "", None)
         assert conn.execute("SELECT node_params,node_fields FROM tb_node").fetchone() == (original, "[]")
         assert conn.execute("SELECT MAX(version) FROM tb_schema_version").fetchone()[0] >= 12

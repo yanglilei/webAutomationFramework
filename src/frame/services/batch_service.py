@@ -62,20 +62,25 @@ def write_defaults(conn, template_id, updates, node_updates, scope):
         raise BusinessException("节点独立参数只能保存到模板或本次批次")
 
 
-def create(conn, template_id, user_mode, user_info, *, overrides=None, node_overrides=None, scope="batch",
-           priority=5, run_mode=None, batch_no=None, total_user=0, remote=False):
-    if not remote:
-        require_local(conn, template_id)
+def prepare_snapshot(conn, template_id, overrides, node_overrides, scope):
     overrides, node_overrides = overrides or {}, node_overrides or {}
     # 先生成并校验完整快照，再在同一事务中保存默认值及批次。
     if scope == TEMPLATE and node_overrides:
         write_defaults(conn, template_id, {}, {k:snapshots.clean(v) for k,v in node_overrides.items()}, scope)
         node_overrides = {}
     snapshot = snapshots.capture(conn, template_id, overrides, node_overrides)
-    total_user = validate_users(snapshot, user_mode, user_info, total_user)
     write_defaults(conn, template_id, snapshot["overrides"], snapshot["node_overrides"], scope)
     if scope in (GLOBAL, TEMPLATE):
         snapshots.capture(conn, template_id)
+    return snapshot
+
+
+def create(conn, template_id, user_mode, user_info, *, overrides=None, node_overrides=None, scope="batch",
+           priority=5, run_mode=None, batch_no=None, total_user=0, remote=False):
+    if not remote:
+        require_local(conn, template_id)
+    snapshot = prepare_snapshot(conn, template_id, overrides, node_overrides, scope)
+    total_user = validate_users(snapshot, user_mode, user_info, total_user)
     return insert_batch(conn, snapshot, user_mode, user_info, priority, total_user,
                         run_mode, batch_no=batch_no)
 
@@ -133,6 +138,12 @@ class BatchService:
         with self.db.task_batch_dao.get_db_connection(write=True) as conn:
             return create(conn, template_id, user_mode, user_info, **kwargs)
 
+    def save_excel(self, plan, *, overrides=None, node_overrides=None, scope="batch", priority=5, original=None):
+        from src.frame.services.batch_roster import save_group
+        with self.db.task_batch_dao.get_db_connection(write=True) as conn:
+            return save_group(conn, plan, overrides=overrides, node_overrides=node_overrides,
+                              scope=scope, priority=priority, original=original)
+
     def create_legacy_inputs(self, records):
         with self.db.task_batch_dao.get_db_connection(write=True) as conn:
             return [create(conn, row["task_tmpl_id"], row["user_mode"],
@@ -163,6 +174,8 @@ class BatchService:
         if type(priority) is not int or not 1 <= priority <= 10:
             raise BusinessException("优先级必须在 1 到 10 之间")
         with self.db.task_batch_dao.get_db_connection(write=True) as conn:
+            if conn.execute("SELECT 1 FROM tb_local_roster WHERE batch_id=?", (batch_id,)).fetchone():
+                raise BusinessException("请从快速创建表单编辑整组名单")
             current = self._read_draft(conn, batch_id)
             batch = current.batch
             if not duplicate and batch["execute_status"] != 0:

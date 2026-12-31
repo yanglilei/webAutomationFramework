@@ -174,6 +174,14 @@ def _latest_feedback(conn, logger):
     conn.execute("CREATE INDEX IF NOT EXISTS ix_latest_feedback_batch ON tb_latest_feedback(batch_no,action_id,status)")
 
 
+def _feedback_timing(conn, logger):
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(tb_latest_feedback)")}
+    if "monitor_started_at" not in columns:
+        conn.execute("ALTER TABLE tb_latest_feedback ADD COLUMN monitor_started_at TEXT NOT NULL DEFAULT ''")
+    if "timeout_state" not in columns:
+        conn.execute("ALTER TABLE tb_latest_feedback ADD COLUMN timeout_state INTEGER NOT NULL DEFAULT 0")
+
+
 def _component_recycle_bin(conn, logger):
     # 旧表的 UNIQUE(code, version) 也会占用已删除版本号，改为仅约束在用记录。
     conn.execute("""CREATE TABLE component_version_new (
@@ -192,10 +200,52 @@ def _component_recycle_bin(conn, logger):
         ON tb_component_version(code, version) WHERE deleted_at IS NULL""")
 
 
+def _local_rosters(conn, logger):
+    conn.execute("""CREATE TABLE tb_local_roster (
+        batch_id INTEGER PRIMARY KEY REFERENCES tb_task_batch(id) ON DELETE CASCADE,
+        group_no TEXT NOT NULL, ordinal INTEGER NOT NULL, plan TEXT NOT NULL,
+        members TEXT NOT NULL, skipped TEXT NOT NULL DEFAULT '[]',
+        UNIQUE(group_no, ordinal))""")
+    conn.execute("""CREATE TABLE tb_local_attempt (
+        batch_id INTEGER NOT NULL REFERENCES tb_local_roster(batch_id) ON DELETE CASCADE,
+        action_id INTEGER NOT NULL, sheet_row INTEGER NOT NULL,
+        result INTEGER, task_id TEXT, started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, finished_at TIMESTAMP,
+        PRIMARY KEY(batch_id, action_id, sheet_row))""")
+
+
+def _local_dispatch(conn, logger):
+    conn.execute("""CREATE TABLE tb_local_dispatch (
+        batch_id INTEGER PRIMARY KEY REFERENCES tb_task_batch(id) ON DELETE CASCADE,
+        action_id INTEGER NOT NULL, state TEXT NOT NULL, first_dispatch TEXT,
+        retry INTEGER NOT NULL DEFAULT 0, previous_action INTEGER, interrupted_at TEXT,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+
+
+def _desktop_receipts(conn, logger):
+    conn.execute("""CREATE TABLE tb_queue_recovery (
+        interruption TEXT PRIMARY KEY, batch_id INTEGER NOT NULL, action_id INTEGER NOT NULL,
+        batch_no TEXT NOT NULL, group_no TEXT NOT NULL, total INTEGER NOT NULL,
+        issuer TEXT, state TEXT NOT NULL DEFAULT 'waiting', request_id TEXT,
+        dirty INTEGER NOT NULL DEFAULT 1, UNIQUE(batch_id,action_id))""")
+    conn.execute("""CREATE TABLE tb_delivery_history (
+        issuer TEXT NOT NULL, nonce TEXT NOT NULL, name TEXT NOT NULL, number INTEGER NOT NULL,
+        state TEXT NOT NULL, reason TEXT, checked INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(issuer,nonce))""")
+
+
+def _local_account_history(conn, logger):
+    conn.execute("""CREATE TABLE tb_local_account_history (
+        id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES tb_local_roster(batch_id) ON DELETE CASCADE,
+        action_id INTEGER NOT NULL, sheet_row INTEGER NOT NULL, task_id TEXT NOT NULL UNIQUE,
+        started_at TEXT, finished_at TEXT)""")
+    conn.execute("CREATE INDEX ix_account_history_batch ON tb_local_account_history(batch_id, action_id)")
+
+
 MIGRATIONS = (
     _protect_config, _batch_configuration, _workflow_layout, _release_guard, _crm_versions,
     _crm_installations, _component_versions, _project_metadata, _node_versions, _component_details,
-    _local_template_status, _node_fields, _latest_feedback, _component_recycle_bin,
+    _local_template_status, _node_fields, _latest_feedback, _component_recycle_bin, _local_rosters, _local_dispatch, _desktop_receipts,
+    _feedback_timing, _local_account_history,
 )
 
 

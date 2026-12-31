@@ -55,6 +55,11 @@ def install(profile, row, data, version, local):
     if wire.sha(wire.canonical(body)) != spec["digest"]:
         raise InvalidSignature()
     wire.review_sources(body)
+    # Historical packages could contain a placeholder. Browser selection always belongs to this device.
+    body["template"]["params"].pop("browser_exe_position", None)
+    for node in body["nodes"].values():
+        for layer in ("defaults", "binding"):
+            node[layer].pop("browser_exe_position", None)
     root = Path(SysPathUtils.get_root_dir()).resolve()
     folder = root / "components" / "crm_installed" / ("v_" + nonce)
     if folder.resolve() != folder:
@@ -199,18 +204,58 @@ class Deliveries:
     def __init__(self, manager, version, notify):
         self.manager, self.version, self.notify = manager, version, notify
         self.lock = Lock()
-        self.waiting = set()
+        self.waiting = {}
+        self.history = {}
+        self.seen = set()
+        self.identity = None
         self.decisions = {}
         self.after = 0
 
+    def snapshot(self):
+        with self.lock:
+            return {**self.history, **self.waiting}
+
+    def mark_checked(self, nonce):
+        with self.lock:
+            item = self.history.get(nonce)
+            if not item or item["state"] != "failed" or item["reason"] not in ("dependency", "storage"):
+                return
+            with db.task_tmpl_dao.get_db_connection(write=True) as conn:
+                conn.execute("UPDATE tb_delivery_history SET checked=1 WHERE issuer=? AND nonce=?",
+                             (self.identity, nonce))
+            self.history[nonce] = dict(item, checked=True)
+
+    def remember(self, spec, state, reason=None):
+        nonce = spec["nonce"]
+        item = dict(nonce=nonce, name=spec["name"], number=spec["number"], state=state, reason=reason, checked=False)
+        with self.lock:
+            self.waiting.pop(nonce, None)
+            self.decisions.pop(nonce, None)
+            self.history[nonce] = item
+            with db.task_tmpl_dao.get_db_connection(write=True) as conn:
+                conn.execute("""INSERT OR REPLACE INTO tb_delivery_history(issuer,nonce,name,number,state,reason)
+                    VALUES(?,?,?,?,?,?)""", (self.identity, nonce, item["name"], item["number"], state, reason))
+
     def decide(self, nonce, accept, values):
         with self.lock:
-            self.waiting.discard(nonce)
+            if nonce not in self.waiting or nonce in self.decisions:
+                return
+            self.waiting[nonce] = dict(self.waiting[nonce], state="sending")
             self.decisions[nonce] = (accept, values)
 
     def sync(self, protocol, profile):
         identity = issuer(profile)
         with db.task_tmpl_dao.get_db_connection() as conn:
+            if identity != self.identity:
+                records = conn.execute("SELECT * FROM tb_delivery_history WHERE issuer=? ORDER BY rowid DESC",
+                                       (identity,)).fetchall()
+                with self.lock:
+                    self.identity = identity
+                    self.history = {r["nonce"]:dict(r) for r in records}
+                    self.waiting.clear()
+                    self.decisions.clear()
+                    self.seen.clear()
+                    self.after = 0
             records = conn.execute("""SELECT * FROM tb_crm_installations WHERE issuer=? AND
                 (state='pending' OR (state='installed' AND template_id IS NULL))""", (identity,)).fetchall()
         for record in records:
@@ -231,6 +276,13 @@ class Deliveries:
                 if getattr(exc, "status", None) not in (404, 409):
                     raise
 
+        if not self.after:
+            with self.lock:
+                for nonce in self.waiting.keys() - self.seen:
+                    self.waiting.pop(nonce, None)
+                    self.decisions.pop(nonce, None)
+                self.seen.clear()
+
     def receipt(self, protocol, record):
         state = "installed" if record["template_id"] else "missing"
         try:
@@ -244,13 +296,16 @@ class Deliveries:
         with db.task_tmpl_dao.get_db_connection(write=True) as conn:
             conn.execute("UPDATE tb_crm_installations SET state=? WHERE nonce=? AND state!='removed'",
                          (state, record["nonce"]))
+        self.remember(json.loads(record["spec"]), state)
 
     def process(self, protocol, profile, row):
         path = f"{ENDPOINT}/{row['id']}"
         spec = verify(profile, row)
         nonce = spec["nonce"]
+        self.seen.add(nonce)
         def report(state, reason=None):
             protocol.post(path+"/report", dict(nonce=nonce, state=state, reason=reason))
+            self.remember(spec, state, reason)
         if spec["action"] == "remove":
             report(remove(profile, row, self.manager))
             return
@@ -263,18 +318,19 @@ class Deliveries:
             report("failed", "version")
             return
         confirm, values = True, {}
-        if not spec["auto"] or spec["slots"]:
+        slots = [s for s in spec["slots"] if s[1] != "browser_exe_position"]
+        if not spec["auto"] or slots:
             with self.lock:
                 result = self.decisions.get(nonce)
                 if result is None:
                     if nonce not in self.waiting:
-                        self.waiting.add(nonce)
-                        self.notify(spec)
+                        item = dict(spec, slots=slots, state="parameters" if slots else "confirm")
+                        self.waiting[nonce] = item
+                        self.notify(item)
                     return
                 confirm, values = result
             if not confirm:
                 report("rejected")
-                self.decisions.pop(nonce, None)
                 return
         response = protocol.post(path+"/download", dict(nonce=nonce, confirmed=confirm))
         try:
@@ -291,6 +347,3 @@ class Deliveries:
             report("failed", "storage")
         else:
             self.receipt(protocol, record)
-        finally:
-            with self.lock:
-                self.decisions.pop(nonce, None)

@@ -28,6 +28,8 @@ from src.ui.ui_crm_connection import CrmConnectionPage
 from src.ui.ui_dashboard import Dashboard
 from src.ui.widgets.desktop_style import MUTED, NAVIGATION, SUCCESS, set_tone, use_theme
 from src.ui.widgets.workspace import SectionHeader, Sidebar, SUBPAGES
+from src.ui.widgets.crm_widgets import DeviceHeader
+from src.ui.running_center.ui_log import LogPage as StructuredLogPage
 from src.utils.sys_path_utils import SysPathUtils
 
 
@@ -69,16 +71,9 @@ class LogPage(BasePage):
     gb_log_info: QGroupBox = None
 
     def init_ui(self):
-        self.tb_log_info = QTextBrowser()
-        self.tb_log_info.document().setMaximumBlockCount(1000)
-        self.gb_log_info = QGroupBox("日志")
-        qt_logger.signal.connect(self.tb_log_info.append)
-        ly_login_info = QHBoxLayout()
-        ly_login_info.addWidget(self.tb_log_info)
-        self.gb_log_info.setLayout(ly_login_info)
-        ly_main = QHBoxLayout()
-        ly_main.addWidget(self.gb_log_info)
-        self.setLayout(ly_main)
+        self.log_page = StructuredLogPage(self)
+        self.tb_log_info = self.log_page.detail_text
+        QVBoxLayout(self).addWidget(self.log_page)
 
 class RunningCenterPage(BasePage):
     """2. 运行中心页面"""
@@ -87,6 +82,7 @@ class RunningCenterPage(BasePage):
         from src.ui.running_center.ui_running_center import RunningCenterWidget
 
         ly_main = QVBoxLayout()
+        ly_main.setContentsMargins(18, 6, 18, 8)
         self.running_center_widget = RunningCenterWidget()
         ly_main.addWidget(self.running_center_widget)
         self.setLayout(ly_main)
@@ -297,6 +293,7 @@ class MainWindow(QMainWindow):
         self.setGeometry(100, 100, 1000, 700)  # 初始窗口大小
         # self.setMinimumSize(1200, 680)  # 最小窗口尺寸，避免缩放过小
         self.init_ui()  # 初始化UI
+        self._last_capacity = self.crm_connection_page.limits.state.value
         self.running_status_timer = QTimer(self)
         self.running_status_timer.timeout.connect(self.refresh_running_status)
         self.running_status_timer.start(1000)
@@ -307,7 +304,14 @@ class MainWindow(QMainWindow):
         # 1. 创建中心部件和主布局（水平布局：左导航 + 右内容）
         central_widget = QWidget()
         central_widget.setObjectName("desktopContent")
-        main_layout = QHBoxLayout(central_widget)
+        self.setWindowFlag(Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        frame = QVBoxLayout(central_widget)
+        frame.setContentsMargins(4, 4, 4, 4)
+        frame.setSpacing(4)
+        central_widget.setMouseTracking(True)
+        central_widget.installEventFilter(self)
+        main_layout = QHBoxLayout()
         main_layout.setSpacing(0)  # 取消布局间距
         main_layout.setContentsMargins(0, 0, 0, 0)  # 取消内边距
         self.setCentralWidget(central_widget)
@@ -326,16 +330,22 @@ class MainWindow(QMainWindow):
         content.addWidget(self.stacked_widget, 1)
         main_layout.addWidget(self.nav_widget)
         main_layout.addLayout(content, 1)
+        self.device_header = DeviceHeader(self, self.nav_widget, self.crm_connection_page)
+        frame.addWidget(self.device_header)
+        frame.addLayout(main_layout, 1)
+        # 状态栏与标题栏共用外框留白，底边保留给无边框窗口缩放。
+        frame.addWidget(self.status_bar)
         self.navigate("home")
         self.setWindowIcon(QIcon(str(Path(SysPathUtils.get_icon_file_dir(), "xgs.ico"))))
 
         self.tray = None
+        self._exit_requested = False
         if QSystemTrayIcon.isSystemTrayAvailable() and not self.windowIcon().isNull():
             self.tray = QSystemTrayIcon(self.windowIcon(), self)
             self.tray.setToolTip(self.app_name)
             menu = QMenu(self)
             menu.addAction("打开小怪兽", self.restore_window)
-            menu.addAction("退出…", self.close)
+            menu.addAction("退出…", self.request_exit)
             self.tray.setContextMenu(menu)
             self.tray.activated.connect(self.on_tray_activated)
             self.crm_connection_page.attention.connect(self.notify_connection)
@@ -357,7 +367,22 @@ class MainWindow(QMainWindow):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self.restore_window()
 
+    def request_exit(self):
+        """从托盘明确退出，绕过窗口关闭时的默认收至托盘行为。"""
+        self._exit_requested = True
+        try:
+            if self.close():
+                QApplication.quit()
+        finally:
+            self._exit_requested = False
+
     def closeEvent(self, event):
+        from src.frame.services.settings_service import SettingsService
+        preferences = SettingsService().window_preferences()
+        if self.tray and preferences.get("minimize_to_tray", True) and not self._exit_requested:
+            event.ignore()
+            self.hide()
+            return
         worker = self.crm_connection_page.worker
         if (worker and worker.isRunning()) or has_running_task():
             self.restore_window()
@@ -372,12 +397,14 @@ class MainWindow(QMainWindow):
             box.setDefaultButton(cancel)
             box.exec_()
             if box.clickedButton() != quit_button:
+                self._exit_requested = False
                 event.ignore()
                 if background and box.clickedButton() == background:
                     self.hide()
                 return
         if self.tray:
             self.tray.hide()
+        self._exit_requested = False
         super().closeEvent(event)
 
     def running_limit(self, key="com.ptzhs.xgs2026"):
@@ -450,8 +477,6 @@ class MainWindow(QMainWindow):
     def init_status_bar(self):
         """初始化状态栏：实现左右对齐+图层效果+运行状态指示灯"""
         self.status_bar = QStatusBar()
-        self.setStatusBar(self.status_bar)
-
 
         # 2. 左侧容器：激活状态 + 运行指示灯
         left_container = QWidget()
@@ -475,6 +500,7 @@ class MainWindow(QMainWindow):
 
         # 添加到左侧容器
         left_layout.addWidget(self.left_label)
+        self.left_label.setVisible(self.is_need_activate)
         left_layout.addWidget(self.running_indicator)
         left_layout.addWidget(self.running_label)
         self.status_bar.addWidget(left_container)
@@ -500,7 +526,19 @@ class MainWindow(QMainWindow):
         self.running_label.setText("状态：运行中" if is_running else "状态：待机")
         set_tone(self.running_label, "success" if is_running else "")
 
+    def refresh_capacity(self):
+        limit = self.crm_connection_page.limits.state.value
+        config = self.config_center_page.settings
+        if self._last_capacity != limit:
+            self._last_capacity = limit
+            quick = config.tab_quick_create
+            if quick._has_source() and not quick.submitting and not quick.last_batch_id:
+                quick._invalidate_review()
+        if config.tab_data_dict_page and config.tab_data_dict_page.isVisible():
+            config.tab_data_dict_page.refresh_capacity()
+
     def refresh_running_status(self):
+        self.refresh_capacity()
         worker = self.crm_connection_page.worker
         self.update_running_indicator(has_running_task() or bool(worker and (worker.active or worker.local_active)))
         if self.dashboard.isVisible():
@@ -532,6 +570,29 @@ class MainWindow(QMainWindow):
             self.right_label.setText("剩余时间：--")
 
     def eventFilter(self, watched, event):
+        if (event.type() in (QEvent.MouseMove, QEvent.MouseButtonPress) and watched is self.centralWidget()
+                and not self.isMaximized()):
+            pos = event.pos()
+            edge = Qt.Edges()
+            if pos.x() < 4:
+                edge |= Qt.LeftEdge
+            elif pos.x() >= watched.width()-4:
+                edge |= Qt.RightEdge
+            if pos.y() < 4:
+                edge |= Qt.TopEdge
+            elif pos.y() >= watched.height()-4:
+                edge |= Qt.BottomEdge
+            if edge:
+                cursor = Qt.SizeHorCursor if edge in (Qt.LeftEdge, Qt.RightEdge) else Qt.SizeVerCursor
+                if edge in (Qt.TopEdge | Qt.LeftEdge, Qt.RightEdge | Qt.BottomEdge):
+                    cursor = Qt.SizeFDiagCursor
+                elif edge in (Qt.TopEdge | Qt.RightEdge, Qt.LeftEdge | Qt.BottomEdge):
+                    cursor = Qt.SizeBDiagCursor
+                watched.setCursor(cursor)
+                if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                    return self.windowHandle().startSystemResize(edge)
+            else:
+                watched.unsetCursor()
         # 隐藏旧标签栏后，QTabWidget 仍处理 Ctrl+Tab。只在当前导航分组内切换。
         if (event.type() == QEvent.KeyPress and event.modifiers() & Qt.ControlModifier
                 and event.key() in (Qt.Key_Tab, Qt.Key_Backtab)):
@@ -544,11 +605,17 @@ class MainWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def navigate(self, section, view=None):
+        if section == "local" and view == "timeouts":
+            self.navigate("local", "feedback")
+            feedback = self.running_center_page.running_center_widget.feedback_page
+            feedback.locate("")
+            feedback.status.setCurrentIndex(feedback.status.findData("__timeout__"))
+            return
         choices = SUBPAGES.get(section)
         view = view or (choices[0][0] if choices else section)
         if section == "crm":
             target = self.crm_connection_page
-            pages = {"device": target.setup_page, "overview": target.overview_page,
+            pages = {"device": target.setup_page, "overview": target.overview_page, "history": target.history_page,
                      "deliveries": target.deliveries}
             if view in pages:
                 target.tabs.setCurrentWidget(pages[view])
@@ -556,6 +623,7 @@ class MainWindow(QMainWindow):
             target = self.dashboard
         elif section == "logs":
             target = self.log_page
+            target.log_page.follow()
         elif section == "local" and view in ("batches", "feedback"):
             self._ensure_running_center()
             target = self.running_center_page
@@ -595,12 +663,14 @@ class MainWindow(QMainWindow):
         """创建右侧堆叠窗口（存放所有业务页面）"""
         stacked_widget = QStackedWidget()
         self.crm_connection_page = CrmConnectionPage(self.version)
+        self.crm_connection_page.open_local.connect(lambda: self.navigate("local", "batches"))
         self.dashboard = Dashboard(self.crm_connection_page)
         self.dashboard.requested.connect(self.navigate)
         self.dashboard.batch_requested.connect(self.open_task_batch)
         stacked_widget.addWidget(self.dashboard)
 
         self.config_center_page = ConfigCenterPage()
+        self.config_center_page.settings.create_requested.connect(self.use_template)
         self.config_center_page.settings.tab_widget.tabBar().hide()
         self.config_center_page.settings.tab_widget.installEventFilter(self)
         self.config_center_page.batch_open_requested.connect(self.open_task_batch)
@@ -635,6 +705,24 @@ class MainWindow(QMainWindow):
             tabs.currentChanged.connect(self._running_view_changed)
             self.stacked_widget.addWidget(page)
             self.running_center_page = page
+            local = page.running_center_widget.tab_execute_task
+            for mode in (local.full_automation_task_page, local.semi_automation_task_page):
+                mode.tbl_task_batch.detail_panel.log_requested.connect(self.open_account_log)
+
+    def open_account_log(self, task_id):
+        self.navigate("logs")
+        self.log_page.log_page.locate(task_id)
+
+    def use_template(self, template_id):
+        quick = self.config_center_page.settings.tab_quick_create
+        quick.refresh_templates()
+        index = quick.templates.findData(template_id)
+        if index < 0:
+            QMessageBox.information(self, "使用模板", "请先启用模板。归档项目需在快速创建中勾选「显示已归档项目」。")
+            return
+        quick.templates.setCurrentIndex(index)
+        if quick.templates.currentData() == template_id:
+            self.navigate("local", "quick")
 
     def open_task_batch(self, batch_id):
         try:
@@ -664,12 +752,59 @@ class MainWindow(QMainWindow):
         }
         font = QFont(families.get(sys.platform, "Sans Serif"))
         font.setPixelSize(14)
+        if sys.platform == "win32":
+            # Keep glyph advances fractional at non-integer screen scales.
+            font.setHintingPreference(QFont.PreferNoHinting)
+            font.setStyleStrategy(QFont.PreferAntialias)
         QApplication.setFont(font)
         use_theme(self, NAVIGATION)
 
 
 def qt_message_handler(msg_type, context, msg):
     LOG.info(f"Qt日志[{msg_type}]: {msg} (文件:{context.file}, 行:{context.line})")
+
+def claim_workspace(path):
+    """持锁者才可迁移或判定中断。另一进程仅更新窗口唤起标记。"""
+    from PyQt5.QtCore import QLockFile
+
+    path = Path(path).resolve()
+    path.parent.mkdir(exist_ok=True, parents=True)
+    lock = QLockFile(str(path) + ".instance.lock")
+    lock.setStaleLockTime(0)
+    marker = path.with_suffix(".show")
+    if not lock.tryLock(0):
+        if lock.error() != QLockFile.LockFailedError:
+            raise RuntimeError("无法取得数据目录锁，请检查目录权限")
+        marker.touch()
+        return None
+    return lock, marker, marker.stat().st_mtime_ns if marker.exists() else None
+
+
+def watch_workspace(workspace, window):
+    lock, marker, stamp = workspace
+    timer = QTimer(window)
+
+    def restore_existing():
+        nonlocal stamp
+        try:
+            current = marker.stat().st_mtime_ns
+        except OSError:
+            return
+        if stamp != current:
+            stamp = current
+            window.restore_window()
+
+    timer.timeout.connect(restore_existing)
+    timer.start(750)
+    return timer
+
+
+def configure_display():
+    """在创建 QApplication 前保留 Windows 的 125%、150% 等分数缩放。"""
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
+
 
 # ======================== 程序入口 ========================
 if __name__ == "__main__":
@@ -678,22 +813,40 @@ if __name__ == "__main__":
         sys.exit(run(sys.argv[2]))
     try:
         atexit.register(release)
-        # 关键步骤：启用高DPI缩放支持（必须在创建QApplication前设置）
-        # 方式1：自动适配系统DPI（推荐）
-        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
-        # 方式2：使用系统原生DPI缩放（可选，配合方式1使用）
-        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
+        configure_display()
         qInstallMessageHandler(qt_message_handler)  # 安装日志处理器
         app = QApplication([])
         app.setStyle(QStyleFactory.create("Fusion"))  # 统一跨平台样式
         try:
+            from src.frame.dao.base_db import DB_FILE_PATH
+            workspace = claim_workspace(DB_FILE_PATH)
+            if workspace is None:
+                sys.exit(0)
             db.init_database()
+            from src.frame.services.local_schedule import detect_interruption
+            from src.frame.services.crm_agent import DeviceProfile
+            from src.frame.services.crm_desktop import saved_identity
+            profile = DeviceProfile(Path(SysPathUtils.get_data_file_dir()) / "crm_device.bin")
+            detect_interruption(db, saved_identity(profile))
         except Exception as exc:
             LOG.exception("数据库初始化失败")
             QMessageBox.critical(None, "数据库初始化失败", f"已停止启动，请检查数据库和备份目录。\n{exc}")
             sys.exit(1)
+        from src.frame.services.diagnostic_history import History
+        from src.frame.common.qt_log_redirector import log_dir
+        history = qt_logger.history = History(log_dir)
+
+        def close_history():
+            qt_logger.history = None
+            history.close()
+
+        atexit.register(close_history)
         win = MainWindow(constants.IS_NEED_ACTIVATION)
-        win.show()
+        workspace_timer = watch_workspace(workspace, win)
+        if "--startup" in sys.argv and win.tray:
+            win.tray.showMessage("小怪兽已启动", "正在后台运行，待恢复的本地批次仍需确认。")
+        else:
+            win.show()
         sys.exit(app.exec_())
     except Exception as e:
         LOG.exception("应用异常退出：")

@@ -27,6 +27,7 @@ class FeedbackPage(QWidget):
         self.account.setPlaceholderText("搜索脱敏账号")
         self.status.setAccessibleName("业务状态")
         self.status.addItem("全部业务状态", "")
+        self.status.addItem("反馈超时", "__timeout__")
         for key, name in LABELS.items():
             self.status.addItem(name, key)
         layout = QVBoxLayout(self)
@@ -44,8 +45,9 @@ class FeedbackPage(QWidget):
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(56)
         self.table.setAlternatingRowColors(True)
-        self.table.horizontalHeader().setMinimumSectionSize(76)
-        for i, width in enumerate((165,135,130,95,100,280,190)):
+        self.table.setShowGrid(False)
+        self.table.horizontalHeader().setMinimumSectionSize(64)
+        for i, width in enumerate((105,94,84,72,90,160,145)):
             self.table.setColumnWidth(i,width)
         self.table.horizontalHeader().setSectionResizeMode(5,QHeaderView.Stretch)
         self.table.cellDoubleClicked.connect(self.details)
@@ -132,6 +134,8 @@ class FeedbackPage(QWidget):
             moment = QDateTime.fromString(row["sampled_at"],Qt.ISODateWithMs)
             at = moment.toLocalTime().toString("yyyy-MM-dd HH:mm:ss") if moment.isValid() else ""
             status = LABELS.get(row["status"],row["status"] or ("暂无反馈" if row["execution"]=="运行中" else "—"))
+            if row.get("feedback_timeout"):
+                status = "反馈超时 · " + status
             values = (row["batch_no"],row["task_tmpl_name"],row["account"],row["execution"],status,
                       row["message"] or "—", (row["step"]+"\n"+at).strip() or "—")
             for j,value in enumerate(values):
@@ -141,6 +145,7 @@ class FeedbackPage(QWidget):
                     self.table.setItem(i,j,item)
                 if item.text() != value:
                     item.setText(value)
+                    item.setToolTip(value)
 
     def details(self, row, column):
         dialog = QMessageBox(self)
