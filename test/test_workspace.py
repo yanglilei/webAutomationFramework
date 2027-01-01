@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QPushButton, QSystemTrayIcon
+from PyQt5.QtWidgets import QApplication, QLabel, QPushButton, QSystemTrayIcon
 
 from src.frame.dao import base_db
 from src.frame.dao.async_db_task_scheduler import AsyncTaskScheduler
@@ -53,6 +53,14 @@ def capture(window, name):
         assert preview.save(str(Path(directory) / (name + ".png")))
 
 
+def test_source_desktop_branding(desktop):
+    header = desktop.device_header
+    assert desktop.windowTitle() == header.findChild(QLabel, "brandName").text() == "小怪兽Test"
+    icon = desktop.windowIcon().pixmap(32, 32).toImage()
+    assert icon.hasAlphaChannel() and icon.pixelColor(0, 0).alpha() == 0
+    assert not header.findChild(QLabel, "brandLogo").pixmap().isNull()
+
+
 def test_device_name_elides_and_refreshes(desktop):
     page = desktop.crm_connection_page
     sidebar = desktop.nav_widget
@@ -88,6 +96,33 @@ def test_status_bar_shares_window_inset(desktop):
         assert bar.geometry() == bounds.adjusted(inset, height - inset - bar.height(), -inset, -inset)
         assert bar.isSizeGripEnabled() and desktop.running_label.isVisible()
     capture(desktop, "status-inset")
+
+
+def test_activation_status_bar_text_alignment(desktop):
+    with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True), \
+            patch.object(QSystemTrayIcon, "show"):
+        window = MainWindow(is_need_activate=True)
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    try:
+        window.resize(1000, 700)
+        window.show()
+        window.navigate("settings", "activation")
+        window.on_activation_status_changed(True, "有效至 2027-01-11 16:41:38")
+        window.update_running_indicator(False)
+        app.processEvents()
+        labels = (window.left_label, window.running_label, window.layer_label, window.right_label)
+        background = next(b for b in window.status_bar.findChildren(QPushButton) if b.text() == "转入后台")
+        for label in labels:
+            assert label.isVisible() and label.alignment() & Qt.AlignVCenter
+        controls = (*labels, window.running_indicator, background)
+        centers = [c.mapTo(window.status_bar, c.rect().center()).y() for c in controls]
+        assert max(centers) - min(centers) <= 1
+        if directory := os.getenv("XGS_WORKSPACE_SCREENSHOTS"):
+            assert window.status_bar.grab().save(str(Path(directory) / "activation-bar.png"))
+    finally:
+        window.hide()
+        window.deleteLater()
+        app.processEvents()
 
 
 def test_crm_four_tabs_and_live_paging(desktop, monkeypatch):
@@ -276,14 +311,18 @@ def test_sidebar_theme_and_keyboard(desktop):
     assert desktop.log_page.isVisible()
     theme = desktop_theme()
     old = theme.name
+    crm_icon = desktop.dashboard.crm_heading_icon
+    original_icon = crm_icon.pixmap().toImage()
     with patch.object(theme, "settings"):
         try:
             theme.set_theme("cyan" if old == "blue" else "blue")
             assert sidebar.buttons["logs"].isChecked()
             assert all(not b.icon().isNull() for b in sidebar.buttons.values())
+            assert crm_icon.pixmap().toImage() != original_icon
             capture(desktop, "compact")
         finally:
             theme.set_theme(old)
+    assert crm_icon.pixmap().toImage() == original_icon
     sidebar.toggle.click()
     assert sidebar.width() == initial
 

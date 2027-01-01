@@ -24,6 +24,7 @@ class UIScheduledTask(TaskTypeTable, BaseTableWidget):
         self.force_stop_action = None
         self.btn_force_terminate: Optional[QPushButton] = None  # 强制终止按钮
         super().__init__(is_need_search=True, is_support_clear_all=False, is_support_export=False, is_support_add=False)
+        self.table.setProperty("neutralFocusBorder", True)
         self.watch_task_types()
 
     def get_headers(self) -> List[TableHeader]:

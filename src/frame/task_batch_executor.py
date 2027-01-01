@@ -7,6 +7,7 @@ from typing import Tuple, List, Any, Optional, Dict
 import shortuuid
 from PyQt5.QtCore import QThread, pyqtSignal
 
+from src.frame.services.license_gate import gate as license_gate
 from src.frame.common.batch_release import BatchRelease
 from src.frame.common.coroutine_scheduler import CoroutineScheduler
 from src.frame.common.exceptions import ParamError
@@ -67,13 +68,19 @@ class TaskBatchExecutor(QThread):
     async def _supervise_batch(self, config, execution_slot):
         number = config["batch_info"]["batch_no"]
         release = self.releases[number]
+        managed = config.get("remote_run") or config.get("local_run")
+        with license_gate.track(release, managed, config.get("license_generation")):
+            await self._execute_and_cleanup(config, execution_slot, release, number)
+
+    async def _execute_and_cleanup(self, config, execution_slot, release, number):
         async with AsyncExitStack() as slot_owner:
             status = 2
             try:
                 await release.execute(self._run_with_feedback(config, execution_slot, slot_owner))
             except asyncio.CancelledError:
                 status = 3
-                self.logger.info(f"批次 {number} 已取消")
+                self.logger.info(f"批次 {number} 已取消" if license_gate.allowed() else
+                                 f"批次 {number} 授权中断，请核对执行结果后手动启动")
             except UserDataChanged as exc:
                 status = 0
                 self.logger.error(f"批次 {number} 未开始执行：{exc}")
@@ -150,6 +157,7 @@ class TaskBatchExecutor(QThread):
         step = config.get("dispatch")
         if not config.get("group_no"):
             await slot_owner.enter_async_context(execution_slot)
+        await license_gate.checkpoint()
         info = config["batch_info"]
         number = info["batch_no"]
         manager = WebDriverManager(self.logger)
@@ -191,6 +199,7 @@ class TaskBatchExecutor(QThread):
                              for user in users if user]
                 else:
                     calls = [(self.execute_no_user_task, (config, self.logger))]
+                await license_gate.checkpoint()
                 if not step or step.begin():
                     break
             if not info["user_mode"]:
@@ -244,7 +253,9 @@ class TaskBatchExecutor(QThread):
                     ticket = resource_pool.reserve(number, account, bool(remote))
                 if step:
                     step.last_login = time.monotonic() + self.get_login_interval(config)
+                await license_gate.checkpoint(remote or config.get("local_run"))
                 username, success = await func(*args)
+                license_gate.check_stop()
             except Exception:
                 if step:
                     step.entered(account, failed=True)

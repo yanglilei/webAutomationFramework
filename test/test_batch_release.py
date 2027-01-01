@@ -108,6 +108,56 @@ class BatchReleaseTests(unittest.TestCase):
                 login_interval=60, is_quit_browser_when_finished=not keep)))
         self.manager.start_task(configs)
 
+    def test_license_deadline_cancels_inflight_and_reserved_without_restarting(self):
+        from src.frame.services.license_gate import LicenseGate
+        clock = [0]
+        guard = LicenseGate(lambda: clock[0])
+        self.enterContext(patch.object(batches, "license_gate", guard))
+        self.enterContext(patch("src.frame.task_manager.license_gate", guard))
+        guard.update(60)
+        self.submit(1, "running", "reserved", users=("first", "waiting"))
+        self.submit(2, "no-users")
+        self.assertTrue(self.started["running"].wait(2))
+        self.assertTrue(self.started["no-users"].wait(2))
+        clock[0] = 60
+        with self.assertRaises(BusinessException):
+            self.submit(3, "too-late")
+        self.assertFalse(self.cancelled["running"].is_set())
+        clock[0] = 360
+        guard.update(1000)  # 刚好到截止才收到续费，旧任务不能复活
+        for executor in self.manager._executors_snapshot():
+            self.assertTrue(executor.wait(3000))
+        self.assertEqual(self.accounts["running"], ["first"])
+        self.assertNotIn("reserved", self.drivers)
+        self.assertNotIn("too-late", self.drivers)
+        for number in ("running", "no-users"):
+            self.assertTrue(self.cancelled[number].is_set())
+            self.assertEqual(self.drivers[number].closes, 1)
+        for number in ("running", "no-users", "reserved"):
+            self.db.task_batch_dao.update_status.assert_any_call(number, 3)
+        self.db.task_batch_dao.add_one_fail_user.assert_not_called()
+        self.assertFalse(guard.running)
+        self.submit(4, "manual")
+        self.assertTrue(self.started["manual"].wait(2))
+
+    def test_license_revocation_closes_retained_window(self):
+        from src.frame.services.license_gate import LicenseGate
+        guard = LicenseGate()
+        self.enterContext(patch.object(batches, "license_gate", guard))
+        self.enterContext(patch("src.frame.task_manager.license_gate", guard))
+        self.fast.add("kept")
+        self.submit(1, "kept", "active", keep=True)
+        self.assertTrue(self.started["active"].wait(2))
+        guard.update(guard.clock())
+        self.assertEqual(guard.state(), "closing")
+        guard.update(0, revoked=True)
+        for executor in self.manager._executors_snapshot():
+            self.assertTrue(executor.wait(3000))
+        self.assertTrue(self.cancelled["active"].is_set())
+        self.assertEqual(self.drivers["kept"].closes, 1)
+        self.db.task_batch_dao.update_status.assert_any_call("kept", 2)
+        self.db.task_batch_dao.update_status.assert_any_call("active", 3)
+
     def test_cancel_monitor_and_login_interval_wait_for_cleanup(self):
         allow_close = self.close_behaviour["target"] = threading.Event()
         self.submit(1, "target", users=("first", "second", "third"))

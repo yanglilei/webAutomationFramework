@@ -10,15 +10,15 @@ from src.utils.process_utils import ProcessUtils
 
 sys.coinit_flags = 2
 from PyQt5.QtCore import QEvent, Qt, pyqtSignal, QSharedMemory, QSystemSemaphore, QTimer, QThread, qInstallMessageHandler
-from PyQt5.QtGui import QFont, QIcon
+from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QStackedWidget,
     QVBoxLayout, QHBoxLayout, QLabel, QStyleFactory, QPushButton, QTextEdit, QMessageBox, QStatusBar,
-    QTextBrowser, QGroupBox, QMenu, QSystemTrayIcon
+    QLineEdit, QTextBrowser, QGroupBox, QMenu, QSystemTrayIcon
 )
 
 from src.frame.common import constants
-from src.frame.common.activate_manager import ActivationManager
+from src.frame.common.activate_manager import ActivationManager, local_date
 from src.frame.common.common import release
 from src.frame.common.qt_log_redirector import LOG, qt_logger
 from src.frame.dao.db_manager import db
@@ -28,7 +28,7 @@ from src.ui.ui_crm_connection import CrmConnectionPage
 from src.ui.ui_dashboard import Dashboard
 from src.ui.widgets.desktop_style import MUTED, NAVIGATION, SUCCESS, set_tone, use_theme
 from src.ui.widgets.workspace import SectionHeader, Sidebar, SUBPAGES
-from src.ui.widgets.crm_widgets import DeviceHeader
+from src.ui.widgets.crm_widgets import DeviceHeader, app_icon
 from src.ui.running_center.ui_log import LogPage as StructuredLogPage
 from src.utils.sys_path_utils import SysPathUtils
 
@@ -93,160 +93,68 @@ class RunningCenterPage(BasePage):
 
 
 class ActivationPage(BasePage):
-    """3. 激活页面"""
-    # 激活状态改变信号，可监听该信号用于更新激活的状态和时间
     activation_status_changed = pyqtSignal(bool, str)
 
-    def __init__(self, parent=None):
-        self.btn_revoke = None
-        self.btn_renewal = None
-        self.btn_active = None
-        self.te_key = None
-        self.btn_copy = None
-        self.lb_mac: Optional[QLabel] = None
-        self.ly_mac_btns = None
-        self.ly_activate = None
-        super().__init__(parent)
-        self.activation_manager = ActivationManager()
-        self.activation_manager.startup_verify_signal.connect(self.handle_startup_verify)
-        self.activation_manager.mac_get_success_signal.connect(self.handle_mac_get_success)
-        self.activation_manager.manual_activate_signal.connect(self.handle_manual_activate)
-        self.activation_manager.revoke_signal.connect(self.handle_revoke)
-        self.activation_manager.renew_signal.connect(self.handle_renew)
-        self.activation_manager.activation_status_changed.connect(self.activation_status_changed)
-
     def init_ui(self):
-        #### mac ui ####
-        self.ly_activate = QVBoxLayout()
-        self.ly_mac_btns = QHBoxLayout()
-        self.ly_mac_btns.setAlignment(Qt.AlignLeft)
-        self.ly_mac_btns.addWidget(QLabel("识 别 码："))
+        self.manager = ActivationManager()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(30, 24, 30, 24)
+        group = QGroupBox("小怪兽  ·  软件授权")
+        form = QVBoxLayout(group)
+        form.setSpacing(16)
+        self.status = QLabel()
+        self.details = QLabel()
+        self.note = QLabel()
+        for label in (self.status, self.details, self.note):
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            form.addWidget(label)
+        row = QHBoxLayout()
+        self.code = QLineEdit()
+        self.code.setEchoMode(QLineEdit.Password)
+        self.code.setPlaceholderText("输入管理员发放的一次性激活码")
+        self.code.returnPressed.connect(self.activate)
+        self.submit = QPushButton("激活本机")
+        self.submit.clicked.connect(self.activate)
+        self.retry = QPushButton("联网验证")
+        self.retry.clicked.connect(lambda: self.manager.refresh())
+        for widget in (self.code, self.submit, self.retry):
+            row.addWidget(widget)
+        form.addLayout(row)
+        hint = QLabel("激活码发放后 7 天内有效，每台电脑用一个码。续费后自动同步，换机请联系管理员。")
+        hint.setWordWrap(True)
+        form.addWidget(hint)
+        layout.addWidget(group)
+        layout.addStretch()
+        self.manager.activation_status_changed.connect(self.show_status)
+        QTimer.singleShot(0, self.refresh_data)
 
-        self.lb_mac = QLabel("获取中...")
-        self.btn_copy = QPushButton("复制")
-        self.btn_copy.clicked.connect(self.copy_text)
-        self.btn_active = QPushButton("激活")
-        self.btn_active.setEnabled(False)
-        self.btn_renewal = QPushButton("续期")
-        self.btn_renewal.setEnabled(False)
-        self.btn_revoke = QPushButton("吊销")
-        self.btn_revoke.setEnabled(False)
-        self.ly_mac_btns.addWidget(self.lb_mac)
-        self.ly_mac_btns.addWidget(self.btn_copy)
-        self.ly_mac_btns.addWidget(self.btn_active)
-        self.ly_mac_btns.addWidget(self.btn_renewal)
-        self.ly_mac_btns.addWidget(self.btn_revoke)
+    def refresh_data(self):
+        if isinstance(self.manager.previous, tuple):
+            self.show_status(*self.manager.previous[:2])
 
-        # 秘钥输入框
-        self.te_key = QTextEdit()
-        self.te_key.setLineWrapMode(QTextEdit.WidgetWidth)
-        self.te_key.setPlaceholderText("请输入激活码...")
-        # self.te_key.textChanged.connect(self.on_te_key_changed)
-        if not self.te_key.toPlainText().strip():
-            self.btn_active.setEnabled(False)
+    def activate(self):
+        if self.submit.isEnabled() and not self.submit.isHidden():
+            code = self.code.text()
+            self.code.clear()
+            self.manager.activate(code)
 
-        # 激活信号
-        self.btn_active.clicked.connect(lambda: self.activate(self.te_key.toPlainText().strip()))
-        # 续期信号
-        self.btn_renewal.clicked.connect(lambda: self.renewal(self.te_key.toPlainText().strip()))
-        # 注销信号
-        self.btn_revoke.clicked.connect(self.revoke)
-
-        # 添加控件
-        self.ly_activate.addLayout(self.ly_mac_btns)
-        self.ly_activate.addWidget(self.te_key)
-        # 激活页面
-        self.setLayout(self.ly_activate)
-
-    def activate(self, activation_key):
-        if not activation_key:
-            QMessageBox.warning(self, "提示", "请输入激活码！")
-            return
-
-        self.activation_manager.activate(activation_key)
-
-    def renewal(self, activation_key):
-        if not activation_key:
-            QMessageBox.warning(self, "提示", "请输入激活码！")
-            return
-
-        self.activation_manager.renewal(activation_key)
-
-    def revoke(self):
-        # 再次确认是否确定吊销
-        if QMessageBox.warning(self, "提示", "确定要吊销吗？", QMessageBox.Yes | QMessageBox.No) == QMessageBox.No:
-            return
-        self.activation_manager.revoke()
-
-    def handle_mac_get_success(self, mac: str):
-        """处理获取mac成功"""
-        self.lb_mac.setText(mac)
-        self.btn_active.setEnabled(True)
-
-    def handle_startup_verify(self, status: bool, msg: str):
-        # 验证结果
-        if status:
-            # 更新按钮状态
-            self.btn_active.setEnabled(False)
-            self.btn_renewal.setEnabled(True)
-            self.btn_revoke.setEnabled(True)
-        else:
-            # 更新按钮状态
-            self.btn_active.setEnabled(True)
-            self.btn_renewal.setEnabled(False)
-            self.btn_revoke.setEnabled(False)
-
-    def handle_manual_activate(self, status: bool, msg: str):
-        """处理手动激活成功"""
-        if status:  # 激活成功
-            # 更新按钮状态
-            self.btn_active.setEnabled(False)
-            self.btn_renewal.setEnabled(True)
-            self.btn_revoke.setEnabled(True)
-            # 提示激活成功
-            QMessageBox.information(self, "操作结果", "激活成功")
-        else:  # 激活失败
-            # 更新按钮状态
-            self.btn_active.setEnabled(True)
-            self.btn_renewal.setEnabled(False)
-            self.btn_revoke.setEnabled(False)
-            # 提示激活失败
-            QMessageBox.warning(self, "操作结果", f"{msg}")
-
-    def handle_revoke(self, status: bool, msg: str):
-        if status:  # 吊销成功
-            # 更新按钮状态
-            self.btn_active.setEnabled(True)
-            self.btn_renewal.setEnabled(False)
-            self.btn_revoke.setEnabled(False)
-            # 提示吊销成功
-            QMessageBox.information(self, "操作结果", "吊销成功！")
-        else:  # 吊销失败
-            # 提示吊销失败
-            QMessageBox.information(self, "操作结果", "吊销失败！")
-
-    def handle_renew(self, status: bool, msg: str):
-        if status:  # 激活成功
-            # 更新按钮状态
-            self.btn_active.setEnabled(False)
-            self.btn_renewal.setEnabled(True)
-            self.btn_revoke.setEnabled(True)
-            # 提示续期成功
-            QMessageBox.information(self, "操作结果", "续期成功！")
-        else:  # 激活失败
-            # 提示续期失败
-            QMessageBox.information(self, "操作结果", f"续期失败：{msg}")
-
-    def copy_text(self):
-        # 获取剪贴板
-        clipboard = QApplication.clipboard()
-        # 设置剪贴板文本内容
-        clipboard.setText(self.lb_mac.text())
-        # 弹出消息框提示复制成功
-        QMessageBox.information(self, '信息', '文本已复制到剪贴板', QMessageBox.Ok)
+    def show_status(self, active, status):
+        m = self.manager
+        self.status.setText(status)
+        self.note.setText("正在验证…" if m.busy else m.notice)
+        p = m.payload
+        self.details.setText(
+            f"授权编号  {p['license']}    到期时间  {local_date(p['expires_at'])}（北京时间）\n"
+            f"上次校验  {local_date(p['server_time'])}    离线可用至  {local_date(p['offline_until'])}"
+            if p and p["status"] != "revoked" else "")
+        for widget in (self.submit, self.code):
+            widget.setVisible(not p or p["status"] == "revoked")
+            widget.setEnabled(not m.busy)
+        self.retry.setEnabled(not m.busy)
+        self.activation_status_changed.emit(active, status)
 
 
-# 创建一个资源监控线程
 class ResourceMonitor(QThread):
     """资源监控线程"""
     signal = pyqtSignal(bool)
@@ -281,7 +189,6 @@ class MainWindow(QMainWindow):
         self.activation_manager = ActivationManager(self, constants.APP_NAME, constants.IS_NEED_ACTIVATION)
         self.status_bar = None  # 状态栏
         self.is_need_activate = is_need_activate  # 是否需要激活
-        self.app_name = constants.APP_NAME  # 应用名称
         self.version = constants.VERSION
         self.activation_page = None  # 激活页面
         self.config_center_page = None  # 配置配置页面
@@ -289,7 +196,8 @@ class MainWindow(QMainWindow):
         self.log_page: Optional[LogPage] = None  # 日志页面
         self.section = None
         self.view = None
-        self.setWindowTitle(f"{self.app_name}V{self.version}")
+        self.setWindowTitle(constants.APP_TITLE)
+        self.setWindowIcon(app_icon())
         self.setGeometry(100, 100, 1000, 700)  # 初始窗口大小
         # self.setMinimumSize(1200, 680)  # 最小窗口尺寸，避免缩放过小
         self.init_ui()  # 初始化UI
@@ -336,13 +244,12 @@ class MainWindow(QMainWindow):
         # 状态栏与标题栏共用外框留白，底边保留给无边框窗口缩放。
         frame.addWidget(self.status_bar)
         self.navigate("home")
-        self.setWindowIcon(QIcon(str(Path(SysPathUtils.get_icon_file_dir(), "xgs.ico"))))
 
         self.tray = None
         self._exit_requested = False
         if QSystemTrayIcon.isSystemTrayAvailable() and not self.windowIcon().isNull():
             self.tray = QSystemTrayIcon(self.windowIcon(), self)
-            self.tray.setToolTip(self.app_name)
+            self.tray.setToolTip(self.windowTitle())
             menu = QMenu(self)
             menu.addAction("打开小怪兽", self.restore_window)
             menu.addAction("退出…", self.request_exit)
@@ -486,7 +393,7 @@ class MainWindow(QMainWindow):
 
         # 2.1 激活状态标签
         self.left_label = QLabel("激活状态：未激活" if self.is_need_activate else "无需激活")
-        self.left_label.setAlignment(Qt.AlignLeft)
+        self.left_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         if self.is_need_activate:
             set_tone(self.left_label, "error")
 
@@ -496,6 +403,7 @@ class MainWindow(QMainWindow):
 
         # 2.3 运行状态文字说明
         self.running_label = QLabel("状态：待机")
+        self.running_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.update_running_indicator(False)
 
         # 添加到左侧容器
@@ -507,7 +415,7 @@ class MainWindow(QMainWindow):
 
         # 3. 右侧标签：剩余时间（右对齐）
         self.right_label = QLabel("剩余时间：--")
-        self.right_label.setAlignment(Qt.AlignRight)
+        self.right_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.status_bar.addPermanentWidget(self.right_label)
         self.right_label.setVisible(self.is_need_activate)
 
@@ -563,11 +471,7 @@ class MainWindow(QMainWindow):
             set_tone(self.left_label, "error")
             self.layer_label.setVisible(False)  # 隐藏图层提示标签
 
-        # 2. 更新右侧剩余时间标签
-        if is_activated:
-            self.right_label.setText(f"剩余时间：{remaining_text}" if self.is_need_activate else "")
-        else:
-            self.right_label.setText("剩余时间：--")
+        self.right_label.setText(remaining_text)
 
     def eventFilter(self, watched, event):
         if (event.type() in (QEvent.MouseMove, QEvent.MouseButtonPress) and watched is self.centralWidget()

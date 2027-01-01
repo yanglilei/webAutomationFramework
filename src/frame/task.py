@@ -6,6 +6,7 @@ from typing import Dict, Any, Optional, List, Tuple
 
 import shortuuid
 
+from src.frame.services.license_gate import gate as license_gate
 from src.frame.base.base_task_node import BaseNode, JSNode, BasePYNode
 from src.frame.common.constants import ControlCommand
 from src.frame.common.exceptions import LoginElsewhereException, SessionExpiredException
@@ -298,7 +299,11 @@ class Task:
                 # 2.执行当前节点
                 try:
                     try:
+                        await license_gate.checkpoint(managed)
+                        if self._stop_requested:
+                            break
                         node_success = await current_node.execute(self.context)
+                        license_gate.check_stop()
                         from src.frame.base.node_result import Decision
                         if isinstance(node_success, Decision):
                             node_success = current_node.resolve_decision(node_success)

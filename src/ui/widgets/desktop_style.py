@@ -131,6 +131,7 @@ CONTROLS = COMBO_POPUP_STYLE + f"""
         selection-background-color: {SELECTED}; selection-color: {TEXT};
     }}
     QTableWidget:focus {{ border-color: {ACCENT}; }}
+    QTableWidget[neutralFocusBorder="true"]:focus {{ border-color: {BORDER}; }}
     QHeaderView::section {{
         background: #eff3f8; color: {MUTED}; font-weight: 600;
         border: 0; border-bottom: 1px solid {BORDER}; padding: 6px;

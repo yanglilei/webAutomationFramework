@@ -49,7 +49,6 @@ webAutomationFramework/
 ├── docs/                        # 配置、插件、流程、迁移、发布等文档
 ├── test/                        # 回归测试、实验脚本及测试资源
 ├── cython_script/               # Cython 编译入口
-├── builder.py                   # 包装构建入口，含 XGSBuilder
 ├── release_build.py             # 独立发布候选版构建与验证
 ├── requirements.txt、README.md、xgs.ico、.gitignore
 ├── *.spec                       # PyInstaller 历史构建配置
@@ -107,7 +106,7 @@ python release_build.py --version 2.1.0
 
 - `test/test_*.py` 是主要回归测试，覆盖配置、迁移、快照、批次编辑、模板、流程、资源释放、重登、热更新和发布兼容，数据库测试使用临时库或 mock；`test/test.py`、`test/test1.py` 等编号/实验脚本可能直接运行浏览器或网络操作，测试前先检查入口和副作用。真实平台验证需使用授权测试账号与环境。
 - 发布构建在 `tmp/release-builds/` 建立隔离工作区，先执行纯源码回归，再由 `cython_script/frame.py` 编译五个保护模块并执行回归、本地浏览器自检、PyInstaller 打包及 EXE 自检。输出为 `dist/小怪兽V<版本>-candidate-<时间戳>/`，检查 `build-result.json` 的 `ok`。使用 `--skip-browser` 的结果未通过完整发布验证。
-- `builder.py` 中 `XGSBuilder` 也调用独立构建逻辑。现有 `.pyd` 与 `.py` 可同时存在，尤其是 `src/frame/task.py`、`common/key_client.py` 和 `utils/` 的 JWT、硬件指纹、RSA 模块；注意 `.pyd` 可能优先于源码被加载，验证源码改动时应使用隔离的纯源码副本，不随意删除或替换现有编译产物。
+- 现有 `.pyd` 与 `.py` 可同时存在，尤其是 `src/frame/task.py`、`common/key_client.py` 和 `utils/` 的 JWT、硬件指纹、RSA 模块；注意 `.pyd` 可能优先于源码被加载，验证源码改动时应使用隔离的纯源码副本，不随意删除或替换现有编译产物。
 
 ## 6. 代码规范与修改原则
 

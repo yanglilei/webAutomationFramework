@@ -199,7 +199,9 @@ class BaseMonitorCourseTaskNode(BasePYNode):
             self.end_poll(self.fail(prepared[1]))
             return
         wait_before_poll = False
+        from src.frame.services.license_gate import gate as license_gate
         while not self.terminate_event.is_set():
+            license_gate.check_stop()
             # 出现暂停，则等待
             if self.state == NodeState.PAUSED or (self._task and self._task.pause_requested):
                 await self._wait_for_wake(1)

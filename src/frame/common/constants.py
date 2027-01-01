@@ -2,10 +2,14 @@ from enum import Enum, auto
 
 # 应用名称
 APP_NAME = "小怪兽"
+APP_TITLE = f"{APP_NAME}Test"
 # 版本号
 VERSION = "1.0.0"
 # 是否需要激活
 IS_NEED_ACTIVATION = False
+LICENSE_ENV = "production"
+LICENSE_URL = ""
+LICENSE_PUBLIC_KEY = ""
 
 
 class NodeState(Enum):

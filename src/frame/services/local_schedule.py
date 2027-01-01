@@ -153,8 +153,10 @@ class Dispatch:
                 raise BusinessException("批次状态已改变，请刷新后选择对应操作")
 
     async def acquire(self, accounts):
+        from src.frame.services.license_gate import gate as license_gate
         self.count = len(accounts)
         while True:
+            await license_gate.checkpoint()
             with self.lock:
                 if self.state == "cancelled":
                     raise asyncio.CancelledError()

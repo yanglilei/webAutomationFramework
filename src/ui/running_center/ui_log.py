@@ -9,13 +9,15 @@ from PyQt5.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, 
                              QDateEdit, QHeaderView)
 
 from src.frame.common.qt_log_redirector import qt_logger
-from src.ui.widgets.desktop_style import CONTROLS, use_theme
+from src.ui.widgets.desktop_style import BORDER, CONTROLS, use_theme
 
 
 class LogPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        use_theme(self, CONTROLS + "QFrame#logDetail { background: #ffffff; border: 1px solid #dce3ec; border-radius: 8px; }")
+        use_theme(self, CONTROLS + f"""
+            QFrame#logDetail {{ background: #ffffff; border: 1px solid {BORDER}; border-radius: 8px; }}
+        """)
         self._paused = False
         self._paused_at = 0
         self._entries = []
@@ -83,6 +85,7 @@ class LogPage(QWidget):
         filters.addWidget(self.clear)
         layout.addLayout(filters)
         self.table = QTableWidget(0, 5)
+        self.table.setProperty("neutralFocusBorder", True)
         self.table.setAccessibleName("结构化运行日志")
         self.table.setHorizontalHeaderLabels(["时间", "级别", "账号 / 来源", "日志摘要", "详情"])
         self.table.verticalHeader().hide()

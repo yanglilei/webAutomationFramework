@@ -1,22 +1,58 @@
 # 第七阶段 发布验证及回退说明
 
+## 授权与升级
+
+在“设置 → 软件激活”中输入一次性激活码。首次激活必须联网。更换 EXE 时先退出小怪兽，保留原安装目录和整个 data 目录。授权文件 `data/software-license.bin` 由 Windows 当前用户保护，不可复制到另一台电脑或另一个用户。不要打包个人 data、旧授权模块、私钥或后台凭据。换机、更换 Windows 用户或损坏绑定文件时联系管理员解绑并补发新码。续费不用重新安装或换码。
+
+客户版首次启动和运行期间会验证授权。到期或离线满 24 小时立即停止派发，当前操作共用 5 分钟收尾，验证到已解绑则立即终止。收尾时可点“联网验证”。到达截止后需手动重启批次，先核对外部系统里结果不确定的操作。
+
+通用回归使用源码默认设置，随后用实际版本开关运行编译版及冻结版自检。客户版自检只在隔离测试入口用模拟签发服务验证未激活拦截、激活和重启校验，不接入真实 CRM。在客户版构建前将 `$env:XGS_SMOKE_CUTOFF = "1"` 可追加一次完整的 300 秒模拟任务收尾测试，结果见 frozen-smoke.json 的 cutoff。发包前核对报告的 edition、activation、ok 和 SHA-256。
+
 ## 构建完整发布包和主程序更新
 
-在项目的 web_automation_framework Python 环境中执行：
+### 在 PyCharm 中选择环境
+
+使用项目的 `web_automation_framework` 解释器，打开根目录的 `release_build.py`。在 `main()` 中修改 `--version`、`--edition`、`--environment` 的默认值，保存后直接运行。默认生成本地测试客户版。只切换环境时，修改 `--environment` 的默认值即可。
+
+首次配置或更换服务时，在同一文件的 `LICENSE_CONFIG` 中填写对应环境的地址和公钥。
+
+| 环境 | 授权服务 `url` | 打包公钥 `public_key` | 使用范围 |
+| --- | --- | --- | --- |
+| `local` | `http://127.0.0.1:5080` | 本地 CRM 的打包公钥 | 本机测试，授权服务和小怪兽在同一台电脑运行 |
+| `production` | 正式 HTTPS 根地址，不加 `/api/v1` | 正式 CRM 的打包公钥 | 正式客户版，缺少配置时构建停止 |
+
+管理员在对应环境的「软件服务 → 软件授权管理 → 打包公钥」复制公钥。签名密钥未更换时无需每次复制。不要填写激活码、私钥或 CRM 字段密钥。本地只接受回环地址，包括 `127.0.0.1`、`localhost` 和 `[::1]`。本地授权保存在 `data/software-license-local.bin`，与正式授权分开。本地测试包只限本机，不能发给客户。
+
+客户版只嵌入选定环境的地址、公钥和环境标识，修改配置后须重新构建。旧环境变量 `XGS_LICENSE_URL` 和 `XGS_LICENSE_PUBLIC_KEY` 已不参与打包，即使保留在 PyCharm 或终端中也不会覆盖字典配置。
+
+### 命令行示例
 
 ```powershell
-python release_build.py --version 2.1.4 --bundle onefile
+# 使用脚本选定的环境和 main() 中的默认版本号
+python release_build.py
+
+# 本机测试，生成完整运行目录
+python release_build.py --edition customer --environment local --version 2.1.8 --bundle onefile
+
+# 正式发包，先填好 production 的地址和公钥
+python release_build.py --edition customer --environment production --version 2.1.8
+python release_build.py --edition customer --environment production --version 2.1.8 --update-only
+
+# 内部免激活版，无需设置授权地址和公钥
+python release_build.py --edition internal --version 2.1.8 --bundle onedir
 ```
+
+主界面左上角和窗口标题使用同一个名称。源码直接启动和本地授权测试包显示「小怪兽Test」，正式客户版和内部版随打包版本显示，例如「小怪兽V2.1.8」。
 
 `onefile` 和 `onedir` 默认都交付完整运行目录，包含 EXE、`Chrome/`、`conf/`、`data/` 和图标。`onedir` 还包含冻结运行依赖目录 `_internal/`。业务插件和对应依赖按订阅单独交付。
 
-给已有单文件版安装的客户制作仅含 EXE 的更新包时，增加 `--update-only`。可用 `--exe-name "客户当前的文件名.exe"` 沿用原有文件名和快捷方式。单文件版默认文件名为 `小怪兽.exe`，应用内版本取 `--version`。客户现用版本需要激活校验时，构建也使用 `--activate`。
+给已有单文件版安装的客户制作仅含 EXE 的更新包时，增加 `--update-only`。可用 `--exe-name "客户当前的文件名.exe"` 沿用原有文件名和快捷方式。`release_build.py` 默认文件名为 `小怪兽V<版本>.exe`，文件名随 `--version` 更新。重复指定版本类型或使用旧参数 `--activate` 会停止构建。客户版只携带验签公钥，禁止使用测试地址、公钥或内部版替代正式客户包。
 
-也可以继续使用 builder.py 中的小怪兽构建入口。构建脚本在 tmp/release-builds 下生成独立工作区，不替换项目中的旧 .pyd 文件、常量文件或既有 dist 发布包。
+`release_build.py` 是小怪兽的唯一打包入口。构建脚本在 `tmp/release-builds/` 下生成独立工作区，不替换项目中的旧 .pyd 文件、常量文件或既有 dist 发布包。
 
 构建依次进行纯源码回归、五个受保护模块的 Cython 重编译、编译后回归、真实本地浏览器自检、PyInstaller 构建、归档检查和 EXE 自检。测试所需的课程插件样本位于独立测试目录。归档检查验证五个模块均为 `.pyd`，并检查源码和业务插件的排除规则。冻结程序自检使用仅包含 Windows 系统目录的 PATH。
 
-构建成功后，交付目录位于 `dist/小怪兽V<版本>-candidate-<时间戳>/`。终端会打印 `tmp/release-builds/<编号>/build-result.json` 的位置，`ok: true` 表示构建和完整自检通过。使用 `--skip-browser` 时，产物只留在内部工作目录。
+构建成功后，交付目录位于 `dist/小怪兽V<版本>-<customer-local、customer-production 或 internal>-candidate-<时间戳>/`。终端会打印 `tmp/release-builds/<编号>/build-result.json` 的位置，`ok: true` 表示构建和完整自检通过。使用 `--skip-browser` 时，产物只留在内部工作目录。
 
 单文件版和目录版的构建报告 `build-result.json`、冻结自检报告 `frozen-smoke.json` 均存放于 `tmp/release-builds/<编号>/`。发布说明可在仓库的 `docs/` 查阅。
 

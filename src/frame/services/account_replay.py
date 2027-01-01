@@ -3,6 +3,7 @@ import asyncio
 import time
 from threading import Lock
 
+from src.frame.services.license_gate import gate as license_gate
 from src.frame.services import resource_pool
 
 
@@ -37,6 +38,8 @@ class ReplayQueue:
 
     def change(self, row, task_id, cancel=False):
         with self.lock:
+            if not cancel and not license_gate.allowed():
+                return False
             if self.closed or not task_id or row in self.running:
                 return False
             if cancel:
@@ -77,13 +80,14 @@ class ReplayQueue:
                         return
                     request = next(iter(self.pending.items()), None)
                 # Original dispatch owns all reserved slots until its last account launches.
-                if request and dispatch.ready_at is not None and time.monotonic() >= (dispatch.last_login or 0):
+                if request and license_gate.allowed() and dispatch.ready_at is not None and time.monotonic() >= (dispatch.last_login or 0):
                     row, task_id = request
                     account = accounts.get(row)
                     ticket = resource_pool.reserve(number, account, False) if account else None
                     if ticket:
                         try:
                             args = await asyncio.to_thread(prepare, row, account)
+                            await license_gate.checkpoint()
                             with self.lock:
                                 if self.pending.get(row) != task_id:
                                     continue

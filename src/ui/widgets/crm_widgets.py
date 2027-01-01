@@ -1,5 +1,6 @@
 """Presentation controls for the device-bound CRM desk."""
 from html import escape
+from pathlib import Path
 
 from PyQt5.QtCore import QEvent, Qt
 from PyQt5.QtGui import QIcon, QPainter, QPixmap
@@ -65,6 +66,10 @@ PATHS = {
 }
 
 
+def app_icon() -> QIcon:
+    return QIcon(str(Path(__file__).resolve().parents[3] / "xgs.ico"))
+
+
 def icon(key, color="#142649"):
     path = PATHS[key]
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="{color}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/></svg>'
@@ -112,10 +117,10 @@ class DeviceHeader(QFrame):
         box = QHBoxLayout(self)
         box.setContentsMargins(14, 0, 10, 0)
         box.setSpacing(9)
-        logo = QLabel()
-        logo.setPixmap(render('<svg viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg"><path fill="#235fe2" d="M4 14Q3 9 2 4Q8 4 12 8Q18 6 24 8Q28 4 34 4L32 15Q36 29 27 31Q19 33 9 31Q0 29 4 14"/><path fill="white" d="M7 18Q7 13 12 13H24Q29 13 29 18V20Q29 25 24 25H12Q7 25 7 20Z"/><path d="M13 17v3M23 17v3" stroke="#193c88" stroke-linecap="round" stroke-width="3"/><path d="M16 21q2 2 4 0" stroke="#193c88" stroke-width="1.5" fill="none"/></svg>', 30))
+        logo = label(name="brandLogo")
+        logo.setPixmap(window.windowIcon().pixmap(30, 30))
         box.addWidget(logo)
-        box.addWidget(label("小怪兽", "brandName"))
+        box.addWidget(label(window.windowTitle(), "brandName"))
         box.addWidget(label("│", "divider"))
         box.addWidget(sidebar.toggle)
         self.device = Elided("", "headerDevice")
@@ -175,11 +180,12 @@ class DeviceHeader(QFrame):
 
 
 class CapacityCard(QFrame):
-    def __init__(self, open_local):
+    def __init__(self, open_local, *, compact=False):
         super().__init__()
         self.setObjectName("crmCard")
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(20, 18, 20, 18)
+        vertical_margin = 10 if compact else 18
+        outer.setContentsMargins(20, vertical_margin, 20, vertical_margin)
         outer.setSpacing(24)
         left = QVBoxLayout()
         left.setSpacing(0)
@@ -192,7 +198,7 @@ class CapacityCard(QFrame):
         left.addLayout(count)
         outer.addLayout(left)
         right = QVBoxLayout()
-        right.setSpacing(10)
+        right.setSpacing(6 if compact else 10)
         title = QHBoxLayout()
         screen = QLabel()
         screen.setPixmap(icon("pc").pixmap(16, 16))

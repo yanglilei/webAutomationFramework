@@ -1,224 +1,149 @@
-from datetime import datetime
-from typing import Optional
+"""客户版授权。网络和设备密钥操作在后台串行执行，界面线程统一处理状态。"""
+import re
+import threading
+import time
+from datetime import datetime, timezone, timedelta
 
-from PyQt5.QtCore import pyqtSignal, QObject, QTimer
+import requests
+from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 
+from src.frame.common import constants
 from src.frame.common.constants import ActivateStatus
 from src.frame.common.decorator.singleton import singleton
-from src.frame.common.key_client_worker import KeyWorker, KeyWorkerParams, KeyClientCommand
-from src.frame.common.qt_log_redirector import LOG
-from src.frame.dao.async_db_task_scheduler import AsyncTaskScheduler
-from src.utils.hardware_finger_utils import HardwareFingerprint
+from src.frame.common.license_client import Denied, LicenseClient, machine_id
+from src.frame.services.license_gate import gate
+from src.utils.sys_path_utils import SysPathUtils
+
+
+def local_date(stamp):
+    return datetime.fromtimestamp(stamp, timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
 
 
 @singleton
 class ActivationManager(QObject):
-    """激活状态管理类，负责激活验证、状态存储、有效期计算"""
-    # 用于通知UI更新mac
-    mac_get_success_signal = pyqtSignal(str)
-    # 手动激活信号
-    manual_activate_signal = pyqtSignal(bool, str)  # (是否激活成功, 描述信息)
-    # 启动验证信号
-    startup_verify_signal = pyqtSignal(bool, str)  # (是否激活, 剩余时间文本或描述信息)
-    # 激活状态改变信号，可监听该信号用于更新激活的状态和时间
-    activation_status_changed = pyqtSignal(bool, str)  # (是否激活, 剩余时间文本或描述信息)
-    # 续期信号
-    renew_signal = pyqtSignal(bool, str)
-    # 吊销信号
-    revoke_signal = pyqtSignal(bool, str)
+    activation_status_changed = pyqtSignal(bool, str)
+    completed = pyqtSignal(object)
 
-    def __init__(self, parent=None, app_name: str = "", is_need_verify=True):
+    def __init__(self, parent=None, app_name="", is_need_verify=None):
         super().__init__(parent)
-        self.is_need_verify = is_need_verify  # 是否需要验证
-        self.activate_worker = None  # 激活worker
-        self.renew_worker = None  # 续期worker
-        self.revoke_worker = None  # 吊销worker
-        self.app_name = app_name  # 软件名称
-        self.mac: Optional[str] = None  # mac值
-        self.async_task_scheduler = AsyncTaskScheduler()  # 异步任务调度器
-        self.timer: Optional[QTimer] = None  # 定时器
-        self.activate_status = None  # 软件的激活状态
-        self.expired_time = 0  # 过期时间，时间戳，单位秒
-        # 获取mac
-        self.get_mac()
-        # 启动定时器
-        self.start_timer()
-
-    def get_mac(self):
+        self.is_need_verify = constants.IS_NEED_ACTIVATION if is_need_verify is None else is_need_verify
+        self.activate_status = ActivateStatus.NOT_ACTIVATED
+        self.client = None
+        self.payload = None
+        self.busy = False
+        self.notice = "等待联网验证"
+        self.next_check = 0
+        self.previous = None
+        self.timer = QTimer(self)
         if self.is_need_verify:
-            LOG.info("开始获取mac...")
-            self.async_task_scheduler.submit_task(self._get_mac, finished_callback=self._handle_get_mac_success)
-
-    def _get_mac(self):
-        return HardwareFingerprint("sdf*(*1234_)_(^%$%$2135sdf(**^%%$!@#%$%&^(*()^%#$").generate_fingerprint()[0]
-
-    def _handle_get_mac_success(self, status, msg, mac: str):
-        if not status:
-            self.activation_status_changed.emit(False, f"获取mac失败：{msg}")
-            return
-        LOG.info("获取mac成功！")
-        # 通知UI更新mac
-        self.mac = mac
-        self.mac_get_success_signal.emit(mac)
-        # 启动软件后激活
-        self.async_task_scheduler.submit_task(self._verify_at_start)
-
-    def activate(self, activation_key):
-        """
-        激活
-        外部统一调用该方法实现软件激活
-        :param activation_key: 秘钥
-        :return:
-        """
-        self.activate_worker = KeyWorker(KeyWorkerParams(KeyClientCommand.ACTIVATE,
-                                                         self.app_name,
-                                                         self.mac,
-                                                         activation_key))
-        self.activate_worker.activate_finished.connect(self._activate_result_callback)
-        self.activate_worker.start()
-
-    def renewal(self, activation_key):
-        """
-        续期
-        外部统一调用该方法实现软件续期
-        :param activation_key: 秘钥
-        :return:
-        """
-        self.renew_worker = KeyWorker(
-            KeyWorkerParams(KeyClientCommand.RENEWAL, self.app_name, self.mac, activation_key))
-        self.renew_worker.renew_finished.connect(self._renew_result_callback)
-        self.renew_worker.start()
-
-    def revoke(self):
-        """
-        吊销
-        外部统一调用该方法实现软件吊销
-        :return:
-        """
-        self.revoke_worker = KeyWorker(KeyWorkerParams(KeyClientCommand.REVOKE, self.app_name, self.mac))
-        self.revoke_worker.revoke_finished.connect(self._revoke_result_callback)
-        self.revoke_worker.start()
-
-    def _activate_result_callback(self, status, msg):
-        if status:  # 激活成功
-            # 获取到期时间
-            self.expired_time = int(datetime.strptime(msg, "%Y-%m-%d %H:%M:%S").timestamp())
-            # 设置激活状态
-            self.activate_status = ActivateStatus.ACTIVATED
-            self.manual_activate_signal.emit(True, msg)
-        else:  # 激活失败
-            # 提示激活失败
-            self.manual_activate_signal.emit(False, msg)
-
-    def _renew_result_callback(self, status, msg):
-        if status:  # 激活成功
-            # 获取到期时间
-            self.expired_time = int(datetime.strptime(msg, "%Y-%m-%d %H:%M:%S").timestamp())
-            self.renew_signal.emit(True, "")
-        else:  # 激活失败
-            # 更新按钮状态
-            # self.btn_active.setEnabled(False)
-            # self.btn_renewal.setEnabled(True)
-            # self.btn_revoke.setEnabled(True)
-            self.renew_signal.emit(False, msg)
-            # 提示续期失败
-            # QMessageBox.information(self, "操作结果", f"续期失败：{msg}")
-
-    def _revoke_result_callback(self, status, msg):
-        if status:  # 吊销成功
-            self.activate_status = ActivateStatus.NOT_ACTIVATED
-            self.revoke_signal.emit(True, "")
-        else:  # 吊销失败
-            self.revoke_signal.emit(False, msg)
-
-    def update_remaining_time(self):
-        """计算剩余时间，并发送状态更新信号"""
-        if not self.is_need_verify:
-            # 不需要激活
-            self.activation_status_changed.emit(True, "")
-            return
-
-        if not self.is_activate():
-            self.activation_status_changed.emit(False, "")
-            return
-
-        now = int(datetime.utcnow().timestamp())
-        if now >= self.expired_time:
-            # 激活过期
-            self.activate_status = ActivateStatus.EXPIRED
-            self.expired_time = 0
-            self.activation_status_changed.emit(False, "已过期，请续期！")
-        else:
-            # 计算剩余时间
-            remaining = self.expired_time - now
-            self.activation_status_changed.emit(True, self._timestamp_to_dhms(remaining))
-
-    def _verify_at_start(self):
-        """
-        启动软件验证秘钥
-        :return:
-        """
-        LOG.debug("启动软件验证秘钥...")
-        self.verify_worker = KeyWorker(KeyWorkerParams(KeyClientCommand.VERIFY, self.app_name, self.mac))
-        self.verify_worker.verify_finished.connect(self._startup_verify_result_callback)
-        self.verify_worker.start()
-
-    def start_timer(self):
-        # 定时器：每秒更新剩余时间
-        if not self.timer or not self.timer.isActive():
-            self.timer = QTimer()
-            self.timer.setInterval(1000)
-            self.timer.timeout.connect(self.update_remaining_time)
-            self.timer.start()
-
-    def _startup_verify_result_callback(self, status: ActivateStatus, msg):
-        LOG.debug("启动软件验证秘钥结束！")
-        self.activate_status = status
-        # 验证结果
-        if self.activate_status == ActivateStatus.ACTIVATED:
-            # 过期时间
-            expired_ts = int(datetime.strptime(msg, "%Y-%m-%d %H:%M:%S").timestamp())
-            # 更新软件的过期时间
-            self.expired_time = expired_ts
-            self.startup_verify_signal.emit(True, "")
-        elif self.activate_status == ActivateStatus.NOT_ACTIVATED:
-            self.startup_verify_signal.emit(False, msg)
-        elif self.activate_status == ActivateStatus.EXPIRED:
-            self.startup_verify_signal.emit(False, msg)
-        else:
-            LOG.error("激活失败：未知的激活状态")
-            self.startup_verify_signal.emit(False, msg)
+            gate.update(0, "未激活", revoked=True)
+            self.completed.connect(self._apply)
+            self.timer.timeout.connect(lambda: self.update_remaining_time(False))
+            self.timer.start(1000)
+            QTimer.singleShot(0, self.refresh)
 
     def is_activate(self):
-        return self.activate_status == ActivateStatus.ACTIVATED
+        return not self.is_need_verify or (self.activate_status == ActivateStatus.ACTIVATED and gate.allowed())
 
-    def _timestamp_to_dhms(self, timestamp):
-        # 计算总秒数
-        total_seconds = int(timestamp)
-        # 计算天数
-        days = total_seconds // (3600 * 24)
-        # 计算剩余秒数
-        remaining_seconds = total_seconds % (3600 * 24)
-        # 计算小时数
-        hours = remaining_seconds // 3600
-        # 计算剩余秒数
-        remaining_seconds %= 3600
-        # 计算分钟数
-        minutes = remaining_seconds // 60
-        # 计算秒数
-        seconds = remaining_seconds % 60
-        # 格式化输出
-        result = []
-        if days:
-            result.append(f" {days} 天")
-        if hours:
-            result.append(f" {hours} 时")
-        if minutes:
-            result.append(f" {minutes} 分")
-        if seconds >= 0 or (not days and not hours and not minutes):
-            result.append(f" {seconds} 秒")
+    def activate(self, code):
+        code = code.strip().upper()
+        if not re.fullmatch("[A-F0-9]{32}", code):
+            self.notice = "请填写完整的 32 位一次性激活码"
+            self.render()
+            return
+        self.refresh(code)
 
-        return "".join(result)
+    def refresh(self, code=""):
+        if not self.is_need_verify or self.busy:
+            return
+        self.busy = True
+        self.render()
+        threading.Thread(target=self._fetch, args=(code,), daemon=True).start()
 
-# 全局唯一的激活管理器
-# activation_manager = ActivationManager(QApplication.instance(), constants.APP_NAME, constants.IS_NEED_ACTIVATION)
+    def _fetch(self, code):
+        result = None
+        try:
+            if self.client is None:
+                self.client = LicenseClient.open_device(
+                    constants.LICENSE_URL, constants.LICENSE_PUBLIC_KEY, machine_id(),
+                    SysPathUtils.get_data_file_dir(), activating=bool(code),
+                    environment=constants.LICENSE_ENV)
+            client = self.client
+            try:
+                payload = client.sync(code)
+                message = "联网校验成功"
+                online = True
+            except (requests.ConnectionError, requests.Timeout):
+                payload = client.cached()
+                if not payload:
+                    raise Denied("无法连接授权服务，请检查网络后重试")
+                message = "暂时离线，等待重新联网"
+                online = False
+            left = client.seconds_left(payload)
+            result = (payload, time.monotonic() + left, message, online)
+        except Denied as exc:
+            result = (None, 0, str(exc), False)
+        except Exception:
+            result = (None, 0, "授权凭据或回执异常，请重新联网验证或联系管理员", False)
+        try:
+            self.completed.emit(result)
+        except RuntimeError:
+            pass  # 主窗口已关闭
+
+    def _apply(self, result):
+        payload, deadline, message, online = result
+        self.busy = False
+        now = time.monotonic()
+        self.next_check = now + (300 if online and payload["status"] == "active" else 30)
+        self.notice = message
+        if not payload:
+            self.payload = None
+            gate.update(0, "未通过验证", revoked=True)
+            if self.client and not self.client.data.get("binding_id"):
+                self.next_check = float("inf")
+        elif payload["status"] == "revoked":
+            self.payload = payload
+            self.notice = "管理员已解绑本机，请联系管理员重新发码"
+            self.next_check = float("inf")
+            gate.update(0, "本机已解绑", revoked=True)
+        else:
+            if not online and self.payload and gate.deadline is not None:
+                deadline = min(deadline, gate.deadline)
+            self.payload = payload
+            reason = "授权到期" if payload["expires_at"] <= payload["offline_until"] else "离线已满 24 小时"
+            gate.update(deadline, reason)
+        gate.schedule_cutoff()
+        self.render()
+
+    def update_remaining_time(self, force=True):
+        if not self.is_need_verify:
+            return
+        if force:
+            self.previous = None  # 新建页面需要立即同步当前状态
+        now = time.monotonic()
+        state = gate.state()
+        if state == "active" and gate.deadline is not None and gate.deadline - now < 20:
+            self.next_check = min(self.next_check, now + 5)
+        if state == "closing":
+            left = gate.deadline + 300 - now
+            self.next_check = min(self.next_check, now + (2 if left < 15 else 10))
+        if self.timer.isActive() and now >= self.next_check:
+            self.refresh()
+        self.render()
+
+    def render(self):
+        state = gate.state()
+        active = state == "active" and self.payload is not None
+        self.activate_status = ActivateStatus.ACTIVATED if active else ActivateStatus.NOT_ACTIVATED
+        status = self.notice
+        if active and self.payload:
+            status = "有效至 " + local_date(self.payload["expires_at"])
+        elif state == "closing":
+            seconds = max(0, int(gate.deadline + 300 - time.monotonic()))
+            status = f"{gate.reason}，{seconds // 60:02d}:{seconds % 60:02d} 后终止运行任务"
+        elif self.payload and self.payload["status"] != "revoked":
+            status = gate.reason + "，任务已停止，恢复授权后请手动启动"
+        current = (active, status, self.notice, self.busy)
+        if current != self.previous:
+            self.previous = current
+            self.activation_status_changed.emit(active, status)

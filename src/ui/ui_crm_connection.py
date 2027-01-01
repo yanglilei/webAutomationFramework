@@ -119,7 +119,7 @@ class CrmConnectionPage(QWidget):
             box.setContentsMargins(0, 14, 0, 0)
             box.setSpacing(14)
         self.tabs.setCurrentWidget(self.setup_page)
-        self.capacity = CapacityCard(self.open_local)
+        self.capacity = CapacityCard(self.open_local, compact=True)
         self.overview_page.layout().addWidget(self.capacity)
         self.hint = label(muted=True)
         self.hint.setWordWrap(True)

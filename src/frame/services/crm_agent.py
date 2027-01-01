@@ -4,6 +4,7 @@ import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from src.frame.services.license_gate import gate as license_gate
 from src.frame.services.crm_inventory import Inventory
 from src.frame.services.remote_policy import heartbeat_policy
 from src.frame.services import remote_diagnostics
@@ -222,7 +223,7 @@ class ConnectionWorker(QThread):
             self.inventory_job = pool.submit(self._sync_deliveries)
 
     def can_claim(self, free, response):
-        return bool(free and not self.shutdown.is_set() and not self.paused_intake.is_set()
+        return bool(license_gate.allowed() and free and not self.shutdown.is_set() and not self.paused_intake.is_set()
                     and not response.get("local_paused") and response.get("accepting", True))
 
     def stop(self):

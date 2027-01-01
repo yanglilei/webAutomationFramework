@@ -47,6 +47,8 @@ def run(report_path):
     from src.frame.dao import base_db, migrations
     from src.frame.dao.db_manager import db
     from src.frame.common.activate_manager import ActivationManager
+    from src.frame.common import constants
+    from src.frame.services.license_smoke import check_client, check_cutoff
     from src.frame.common.qt_log_redirector import LOG
     from src.frame.services.batch_service import BatchService
     from src.frame.services.execution_service import task_manager
@@ -56,15 +58,22 @@ def run(report_path):
     from src.utils.sys_path_utils import SysPathUtils
     from src.ui.config_center.ui_config_center import ConfigCenterWidget
     from src.ui.config_center.ui_workflow_editor import WorkflowEditor
+    from src.ui.widgets.crm_widgets import app_icon
 
     app=QApplication.instance() or QApplication(["release-smoke"])
-    result={"task_module":str(task_module.__file__),"frozen":bool(getattr(sys,"frozen",False)),
+    result={"app_title":constants.APP_TITLE,
+            "license_environment":constants.LICENSE_ENV if constants.IS_NEED_ACTIVATION else "",
+            "activation":constants.IS_NEED_ACTIVATION,"task_module":str(task_module.__file__),"frozen":bool(getattr(sys,"frozen",False)),
             "schema":len(migrations.MIGRATIONS),"checks":[],"ok":False}
     old_path=base_db.DB_FILE_PATH
     manager=None
     widget=None
     editor=None
     try:
+        icon = app_icon().pixmap(32, 32).toImage()
+        if icon.isNull() or not icon.hasAlphaChannel() or icon.pixelColor(0, 0).alpha() != 0:
+            raise RuntimeError("无法加载透明小怪兽图标")
+        result["checks"].append("透明应用图标")
         installed_probe = os.environ.get('MONSTER_SMOKE_INSTALLED_LAYOUT') == '1'
         if installed_probe:
             _verify_upgrade_fixture(Path(SysPathUtils.get_root_dir()), old_path)
@@ -108,6 +117,15 @@ def run(report_path):
                     overrides={"browser_exe_position":str(browser),"headless_mode":True,"incognito_mode":True,
                                "default_login_interval":0})
                 manager=task_manager()
+                if constants.IS_NEED_ACTIVATION:
+                    from src.frame.common.license_client import LicenseClient, DeviceStore
+                    # 只检查实际嵌入的配置，不请求真实授权服务。
+                    LicenseClient(constants.LICENSE_URL, constants.LICENSE_PUBLIC_KEY, "0"*64,
+                                  DeviceStore(temp, "settings-test.bin"), environment=constants.LICENSE_ENV)
+                    check_client(temp, manager, batch_id)
+                    result["checks"].append("客户版未激活拦截与模拟激活、重启校验")
+                elif constants.LICENSE_URL or constants.LICENSE_PUBLIC_KEY:
+                    raise RuntimeError("内部版混入客户版配置")
                 manager.start_ids([batch_id])
                 deadline=time.monotonic()+60
                 updated=False
@@ -135,6 +153,9 @@ def run(report_path):
                     raise RuntimeError(f"本地执行失败，状态={batch['execute_status']} 成功={batch['success_user']} 失败={batch['fail_user']}")
                 plugin_check = '直接使用安装目录下的相对路径插件' if installed_probe else '监控插件运行中热加载'
                 result["checks"].extend(["真实任务组件与本地浏览器",plugin_check,"快照装载和批次统计","浏览器及任务执行器释放"])
+                if constants.IS_NEED_ACTIVATION and os.environ.get("XGS_SMOKE_CUTOFF") == "1" and result["frozen"]:
+                    import asyncio
+                    result["cutoff"] = asyncio.run(check_cutoff())
                 result["ok"]=True
             finally:
                 if manager and manager._executors_snapshot():

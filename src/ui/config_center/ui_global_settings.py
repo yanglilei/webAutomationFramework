@@ -85,7 +85,6 @@ SETTINGS_STYLE = COMBO_POPUP_STYLE + f"""
     QListWidget#settingsNav::item:selected {{
         background: {SELECTED}; color: {ACCENT}; border-left: 3px solid {ACCENT}; padding-left: 10px;
     }}
-    QListWidget#settingsNav:focus::item:selected {{ border-color: {ACCENT}; }}
     QScrollArea#settingsScroll {{ border: 0; background: {SURFACE}; }}
 """
 

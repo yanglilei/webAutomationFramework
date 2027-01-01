@@ -5,6 +5,7 @@ from typing import Dict, List, TYPE_CHECKING
 
 from PyQt5.QtCore import QObject, pyqtSignal
 
+from src.frame.services.license_gate import gate as license_gate
 from src.frame.common.exceptions import BusinessException
 from src.frame.dao.db_manager import db
 
@@ -131,12 +132,14 @@ class TaskManager(QObject):
         若一次提交中含多个批次，则每个批次顺序执行
         :param task_batches: 任务批次信息 看tb_task_batch表
         """
+        generation = license_gate.require()
         if task_batches and all(batch.get("id") is not None for batch in task_batches):
             return self.start_ids([batch["id"] for batch in task_batches])
         from src.frame.task_batch_executor import TaskBatchExecutor
 
         configs = self.load_config(task_batches)
         for config in configs:
+            config["license_generation"] = generation
             config["managed_worker"] = self.managed_worker
         executor = TaskBatchExecutor(configs, self.logger)
         executor.one_task_batch_finished.connect(self.on_one_task_batch_finished)
@@ -162,6 +165,7 @@ class TaskManager(QObject):
         """所有界面共用入口，提交前锁定批次及快照。"""
         from src.frame.services import snapshot_service, batch_roster, local_schedule
         from src.frame.services.user_import_service import check_before_start
+        generation = license_gate.require()
         ids = list(dict.fromkeys(batch_ids))
         if not ids:
             raise BusinessException("请选择批次")
@@ -246,6 +250,7 @@ class TaskManager(QObject):
                 batch_roster.register(conn, action, tracked)
                 for config in configs:
                     batch = config["batch_info"]
+                    config["license_generation"] = generation
                     batch["action_id"] = action
                     batch["execute_status"] = 1
                     if not remote_runs:
@@ -281,6 +286,8 @@ class TaskManager(QObject):
         return True
 
     def schedule_command(self, number, action, command):
+        if command == "resume":
+            license_gate.require()
         with self._registry_lock:
             executor = self.task_batch_executors.get(action)
             steps = getattr(executor, "dispatches", {})
@@ -501,6 +508,8 @@ class TaskManager(QObject):
         :param reason: 恢复原因
         :return:
         """
+        if not license_gate.allowed():
+            return
         if not task_uuid:
             for run in self.managed_runs(batch_no):
                 run.pause_requested.clear()

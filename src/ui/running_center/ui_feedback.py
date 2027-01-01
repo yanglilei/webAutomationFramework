@@ -39,6 +39,7 @@ class FeedbackPage(QWidget):
         reset.clicked.connect(lambda: self.locate(""))
         bar.addWidget(reset)
         self.table = QTableWidget(0, 7)
+        self.table.setProperty("neutralFocusBorder", True)
         self.table.setHorizontalHeaderLabels(["批次号","模板","账号","执行状态","业务状态","最新反馈","反馈节点 / 采集时间"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)

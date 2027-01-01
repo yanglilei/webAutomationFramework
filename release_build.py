@@ -1,6 +1,7 @@
 """在独立目录构建小怪兽发布候选版，源码和既有发布包保持原样。"""
 import argparse
 import ast
+import base64
 from datetime import datetime
 import hashlib
 import json
@@ -11,12 +12,14 @@ import shutil
 import subprocess
 import sys
 
+from src.license_endpoint import license_endpoint
+
 ROOT=Path(__file__).resolve().parent
 MODULES=("src.frame.task","src.utils.jwt_utils","src.utils.hardware_finger_utils",
-         "src.utils.rsa_key_utils","src.frame.common.key_client")
+         "src.utils.rsa_key_utils","src.frame.common.license_client")
 TESTS=("test_config_service.py","test_workflow_editor.py","test_template_settings.py",
        "test_batch_snapshot.py","test_batch_config_edit.py","test_config_safety.py","test_batch_release.py","test_release_compatibility.py",
-       "test_course_relogin.py","test_hot_reload.py")
+       "test_course_relogin.py","test_hot_reload.py","test_license_dispatch.py","test_license_lifecycle.py")
 RELOGIN_FIXTURE = Path("components/monitor_course/study_enaea_monitor_course.py")
 RESOURCE_FILES=("public_key.pem","common.onnx","common_det.onnx","common_old.onnx")
 HIDDEN=("comtypes.stream","dateutil","faker","greenlet","jinja2","jwt","markupsafe","openpyxl","pandas",
@@ -88,9 +91,13 @@ def verify_archive(exe, bundle):
     pyz = archive.open_embedded_archive(next(name for name in archive.toc if name.endswith('.pyz')))
     entries = {name.replace('\\', '/').casefold() for name in archive.toc}
     python_modules = {name.casefold() for name in pyz.toc}
+    if "release_build" in python_modules:
+        raise RuntimeError("客户程序不得包含打包脚本")
     required = {'src.ui.ui_crm_connection'} | {
         'src.frame.services.' + name for name in
         ('crm_agent', 'crm_delivery', 'crm_review', 'crm_inventory', 'template_transfer', 'crm_components', 'resource_pool')}
+    if any(name.startswith("src.frame.common.key_client") for name in python_modules | {x.replace("/", ".") for x in entries}):
+        raise RuntimeError("归档不得包含旧授权管理模块")
     missing = required - python_modules
     if missing:
         raise RuntimeError(f'归档缺少 CRM 模块 {sorted(missing)}')
@@ -123,8 +130,10 @@ def package_stage(stage,work,out,python,exe_name,env,hidden,run_browser,result,*
     name = Path(exe_name).stem
     distpath = work / "pyinstaller-dist"
     command=[python,"-m","PyInstaller",f"--{bundle}","--noconfirm","--windowed","--name",name,
-              "--icon",stage/"xgs.ico","--paths",stage,"--distpath",distpath,"--workpath",work/"pyinstaller-work",
-              "--specpath",work/"spec","--noupx","--exclude-module","components","--exclude-module","components_deps"]
+              "--icon",stage/"xgs.ico","--add-data",f"{stage / 'xgs.ico'}{os.pathsep}.",
+              "--paths",stage,"--distpath",distpath,"--workpath",work/"pyinstaller-work",
+              "--specpath",work/"spec","--noupx","--exclude-module","components","--exclude-module","components_deps",
+              "--exclude-module","src.frame.common.key_client","--exclude-module","src.frame.common.key_client_worker"]
     for module in sorted(hidden):command.extend(["--hidden-import",module])
     # Conda Python 的核心 DLL 及 Pillow 编解码器通常位于 Library/bin。
     libdir=Path(python).parent/"Library/bin"
@@ -157,9 +166,11 @@ def package_stage(stage,work,out,python,exe_name,env,hidden,run_browser,result,*
     if os.name=="nt":
         windows=Path(os.environ.get("SystemRoot",r"C:\Windows"))
         frozen_env["PATH"]=os.pathsep.join(str(p) for p in (windows/"System32",windows,windows/"System32/Wbem"))
-    run([exe,"--release-smoke",smoke],work,work/"06-frozen-smoke.log",frozen_env,180)
+    run([exe,"--release-smoke",smoke],work,work/"06-frozen-smoke.log",frozen_env,500 if frozen_env.get("XGS_SMOKE_CUTOFF") == "1" else 180)
     check=json.loads(smoke.read_text(encoding="utf8"))
-    if not check["ok"] or not check["frozen"] or not check["task_module"].endswith(".pyd"):
+    if (not check["ok"] or not check["frozen"] or not check["task_module"].endswith(".pyd")
+            or check["license_environment"] != result["license_environment"]
+            or check["activation"] != result["activation"] or check["app_title"] != result["app_title"]):
         raise RuntimeError("EXE 自检未通过")
     result["steps"].append("frozen_smoke")
 
@@ -175,8 +186,42 @@ def package_stage(stage,work,out,python,exe_name,env,hidden,run_browser,result,*
     print("交付目录",out,flush=True)
 
 
-def build(version="2.1.0",activate=False,python=None,app_name="小怪兽",run_browser=True,*,
-          bundle="onefile",exe_name=None,update_only=False):
+def license_settings(environment: str) -> tuple[str, str]:
+    config = LICENSE_CONFIG.get(environment)
+    if config is None:
+        raise ValueError(f"未知打包环境：{environment}")
+    url = config.get("url", "").strip()
+    if not url:
+        raise ValueError(f"请在 LICENSE_CONFIG 中填写 {environment} 的授权服务根地址")
+    url = license_endpoint(url, environment)
+    key = config.get("public_key", "").strip()
+    try:
+        valid_key = len(base64.b64decode(key, validate=True)) == 32
+    except ValueError:
+        valid_key = False
+    if not valid_key:
+        raise ValueError(f"请从 {environment} 对应的 CRM 后台复制打包公钥")
+    return url, key
+
+
+class SingleChoiceAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        flag = f"_{self.dest}_supplied"
+        if getattr(namespace, flag, False):
+            parser.error(f"仅允许指定一次 {option_string}")
+        setattr(namespace, flag, True)
+        setattr(namespace, self.dest, values)
+
+
+def build(version="2.1.0", python=None, app_name="小怪兽", run_browser=True, *, edition, environment,
+          bundle="onefile", exe_name=None, update_only=False):
+    if edition not in ("customer", "internal"):
+        raise ValueError("必须指定客户版或内部版")
+    activate = edition == "customer"
+    if activate:
+        url, public_key = license_settings(environment)
+    else:
+        environment = url = public_key = ""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*",version):
         raise ValueError("版本号只能使用字母、数字、点和连字符")
     if bundle not in {"onefile", "onedir"}:
@@ -192,11 +237,13 @@ def build(version="2.1.0",activate=False,python=None,app_name="小怪兽",run_br
     stamp=datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     work=ROOT/"tmp"/"release-builds"/stamp
     stage=work/"webAutomationFramework"
-    out=ROOT/"dist"/f"{app_name}V{version}-candidate-{stamp}"
+    label = f"{edition}-{environment}" if activate else edition
+    out=ROOT/"dist"/f"{app_name}V{version}-{label}-candidate-{stamp}"
     work.mkdir(parents=True)
     stage.mkdir()
-    result={"version":version,"activation":activate,"bundle":bundle,"update_only":update_only,
-            "work":str(work),"candidate":None,
+    app_title = f"{app_name}Test" if environment == "local" else f"{app_name}V{version}"
+    result={"version":version,"app_title":app_title,"activation":activate,"edition":edition,"bundle":bundle,"update_only":update_only,
+            "license_environment":environment, "work":str(work),"candidate":None,
             "steps":[],"ok":False}
     result_file=work/"build-result.json"
     env=build_environment(python,stage,work)
@@ -217,10 +264,13 @@ def build(version="2.1.0",activate=False,python=None,app_name="小怪兽",run_br
         copy_tree(ROOT/"conf"/"playwright_stealth_js",stage/"conf"/"playwright_stealth_js")
         constants=stage/"src/frame/common/constants.py"
         raw=constants.read_text(encoding="utf8")
-        for key,value in (("APP_NAME",app_name),("VERSION",version),("IS_NEED_ACTIVATION",activate)):
+        title = app_name + {"local": "（本地测试）", "production": "", "": "（内部版）"}[environment]
+        for key,value in (("APP_NAME",title),("APP_TITLE",app_title),("VERSION",version),
+                          ("IS_NEED_ACTIVATION",activate),("LICENSE_ENV",environment),
+                          ("LICENSE_URL",url),("LICENSE_PUBLIC_KEY",public_key)):
             raw,count=re.subn(r"(?m)^"+key+r"\s*=.*$",lambda _:key+" = "+repr(value),raw,count=1)
             if count!=1:raise ValueError(f"常量 {key} 未找到")
-        constants.write_text(raw,encoding="utf8")
+        # 通用业务回归使用源码的本地设置，随后用实际版本开关执行授权及浏览器自检。
         test_cmd=[python,"-m","pytest","-q","-s","--tb=short"]+[f"test/{n}" for n in TESTS]
         run(test_cmd,stage,work/"01-source-tests.log",test_env)
         result["steps"].append("source_tests")
@@ -238,11 +288,14 @@ def build(version="2.1.0",activate=False,python=None,app_name="小怪兽",run_br
             module_path(stage,module).rename(archived/(module+".py"))
         run(test_cmd,stage,work/"03-compiled-tests.log",test_env)
         result["steps"].append("compiled_tests")
+        constants.write_text(raw,encoding="utf8")
         if run_browser:
             smoke=work/"compiled-smoke.json"
             run([python,"-m","src.ui.ui_main_window","--release-smoke",smoke],stage,work/"04-compiled-smoke.log",env,150)
             check=json.loads(smoke.read_text(encoding="utf8"))
-            if not check["ok"] or not check["task_module"].endswith(".pyd"):
+            if (not check["ok"] or not check["task_module"].endswith(".pyd")
+                    or check["license_environment"] != environment or check["activation"] != activate
+                    or check["app_title"] != app_title):
                 raise RuntimeError("编译后自检未通过")
             result["steps"].append("compiled_smoke")
         package_stage(stage,work,out,python,exe_name,env,hidden,run_browser,result,
@@ -256,15 +309,58 @@ def build(version="2.1.0",activate=False,python=None,app_name="小怪兽",run_br
     return result
 
 
-if __name__=="__main__":
-    parser=argparse.ArgumentParser()
-    parser.add_argument("--version",default="2.1.7")
-    parser.add_argument("--python",default=sys.executable)
-    parser.add_argument("--activate",action="store_true")
-    parser.add_argument("--skip-browser",action="store_true")
-    parser.add_argument("--bundle",choices=("onefile", "onedir"),default="onefile")
-    parser.add_argument("--exe-name",help="客户原有的 EXE 文件名，便于同名替换")
-    parser.add_argument("--update-only",action="store_true",help="只交付 EXE，用于已有安装的单文件版")
-    args=parser.parse_args()
-    build(args.version,args.activate,args.python,run_browser=not args.skip_browser,
-          bundle=args.bundle,exe_name=args.exe_name,update_only=args.update_only)
+# 地址和公钥必须来自同一套 CRM。公钥从“软件服务 → 软件授权管理 → 打包公钥”复制。
+# 只填写打包公钥，不要填写私钥、字段密钥或激活码。
+LICENSE_CONFIG = {
+    "local": {  # 本机测试，仅允许回环地址。
+        "url": "http://127.0.0.1:5080",
+        "public_key": "hls8zTI9WLQqG8Ks+THWD2Tjr9UYDidvY6HHNPtBpXY=",
+    },
+    "production": {  # 正式发包前填写 HTTPS 根地址（不含 /api/v1）及对应公钥。
+        "url": "",
+        "public_key": "",
+    },
+}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    # 软件版本号。省略时使用下方默认值，也可用 --version 2.1.8 临时指定。
+    parser.add_argument("--version", default="4.0.0")
+
+    # customer 客户版需要激活，internal 内部版免激活并忽略授权配置。
+    parser.add_argument("--edition", default="customer", choices=("customer", "internal"), action=SingleChoiceAction)
+
+    # local 连接本机 CRM，production 用于正式发包。切换环境只需改这里的 default。
+    parser.add_argument("--environment", default="local", choices=LICENSE_CONFIG.keys(), action=SingleChoiceAction)
+
+    # 默认使用当前 Python 解释器。指定其他环境时传入完整路径，例如 --python "D:\envs\xgs\python.exe"。
+    parser.add_argument("--python", default=sys.executable)
+
+    # --bundle onefile 将程序依赖打入 EXE（默认），--bundle onedir 将依赖放在 EXE 旁的 _internal 目录。
+    parser.add_argument("--bundle", choices=("onefile", "onedir"), default="onefile")
+
+    # 自定义主程序文件名，须带 .exe 后缀。例如 --exe-name "小怪兽.exe" 可沿用原快捷方式。
+    parser.add_argument("--exe-name", default=None)
+
+    # 默认生成完整安装目录。加上 --update-only 仅交付 EXE，限 onefile 模式，适合更新已有安装。
+    parser.add_argument("--update-only", action="store_true")
+
+    # 默认执行浏览器自检。加上 --skip-browser 跳过自检，产物仅保留在内部构建目录。
+    parser.add_argument("--skip-browser", action="store_true")
+
+    args = parser.parse_args(argv)
+    return build(
+        version=args.version,
+        edition=args.edition,
+        environment=args.environment,
+        python=args.python,
+        bundle=args.bundle,
+        exe_name=args.exe_name or f"小怪兽V{args.version}.exe",
+        update_only=args.update_only,
+        run_browser=not args.skip_browser,
+    )
+
+
+if __name__ == "__main__":
+    main()

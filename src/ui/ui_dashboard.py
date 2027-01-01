@@ -14,7 +14,7 @@ from src.frame.dao.db_manager import db
 from src.frame.services.batch_service import BATCH_STATUS_LABELS
 from src.frame.services import local_feedback
 from src.ui.widgets.desktop_style import (
-    ACCENT, BORDER, CONTROLS, MUTED, SELECTED, set_tone, use_theme,
+    ACCENT, BORDER, CONTROLS, MUTED, SELECTED, desktop_theme, set_tone, use_theme,
 )
 
 
@@ -189,7 +189,7 @@ class Dashboard(QWidget):
         columns = QHBoxLayout()
         columns.setSpacing(14)
         local = _card()
-        self._heading(local, "本地批次", self._link("全部批次", "local", "batches"))
+        self.local_heading_icon = self._heading(local, "本地批次", self._link("全部批次", "local", "batches"))
         self.recent = _text("正在加载最近批次…", muted=True)
         local.layout().addWidget(self.recent)
         self.rows = []
@@ -202,7 +202,7 @@ class Dashboard(QWidget):
         local.layout().addWidget(self._link("查看执行反馈", "local", "feedback"))
 
         remote = _card()
-        self._heading(remote, "CRM 托管", self._link("设备连接", "crm", "device"))
+        self.crm_heading_icon = self._heading(remote, "CRM 托管", self._link("设备连接", "crm", "device"))
         self.status = _text()
         self.state = _text()
         self.state.setProperty("heading", True)
@@ -247,6 +247,8 @@ class Dashboard(QWidget):
             QPushButton[link="true"] {{ color: {ACCENT}; border: none; padding: 5px; }}
             QPushButton[link="true"]:focus {{ background: {SELECTED}; }}
         """)
+        self._refresh_heading_icons()
+        desktop_theme().changed.connect(self._refresh_heading_icons)
         self.reload_timer = QTimer(self)
         self.reload_timer.setInterval(10000)
         self.reload_timer.timeout.connect(self.reload_batches)
@@ -258,10 +260,8 @@ class Dashboard(QWidget):
 
     @staticmethod
     def _heading(panel, title, link):
-        from src.ui.widgets.workspace import _icon
         line = QHBoxLayout()
         icon = QLabel()
-        icon.setPixmap(_icon("local" if title == "本地批次" else "crm").pixmap(20, 20))
         line.addWidget(icon)
         label = _text(title)
         label.setProperty("heading", True)
@@ -269,6 +269,13 @@ class Dashboard(QWidget):
         line.addWidget(label, 1)
         line.addWidget(link)
         panel.layout().addLayout(line)
+        return icon
+
+    def _refresh_heading_icons(self):
+        from src.ui.widgets.workspace import _icon
+
+        self.local_heading_icon.setPixmap(_icon("local").pixmap(20, 20))
+        self.crm_heading_icon.setPixmap(_icon("crm").pixmap(20, 20))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -371,7 +378,6 @@ class Dashboard(QWidget):
         self.available.setText(f"可用名额   {max(0, total - used)} / {total}")
         from src.frame.services import resource_pool
         held = resource_pool.usage()["reserved"]
-        from src.ui.widgets.desktop_style import desktop_theme
         local = max(0, local_slots-held)
         free = max(0, total-used)
         limits = page.limits
